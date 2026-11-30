@@ -1,0 +1,49 @@
+workflows:
+  ios-250gt:
+    name: CarWithin 250GT 按键映射（未签名）
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        PATCH_URL: https://aka.doubaocdn.com/s/kwtj9TgYU7
+        PATCH_SHA: 7b88f0efd692e9a40438b448025f98638f12f8664b258183ec3213a7af4e230e
+        UP_REF: cffbf58513558f5ad3976c7497a57d0f3eab1494
+    scripts:
+      - name: 拉源码并打补丁
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR"
+          curl -fsSL "$PATCH_URL" -o voge-port.patch
+          ACTUAL=$(shasum -a 256 voge-port.patch | awk '{print $1}')
+          echo "patch sha256 = $ACTUAL"
+          [ "$ACTUAL" = "$PATCH_SHA" ] || { echo "补丁校验失败"; exit 1; }
+          rm -rf upstream
+          git clone https://github.com/xmz28/CarWithin.git upstream
+          cd upstream
+          git checkout "$UP_REF"
+          git apply --verbose ../voge-port.patch
+      - name: 编译
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR/upstream"
+          xcodebuild -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" \
+            build
+      - name: 打包 IPA
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR"
+          rm -rf Payload
+          mkdir Payload
+          cp -R dd/Build/Products/Release-iphoneos/TDSCarKit.app Payload/
+          zip -qry "carwithin-250GT按键映射.ipa" Payload
+          ls -lh "carwithin-250GT按键映射.ipa"
+    artifacts:
+      - "$CM_BUILD_DIR/carwithin-250GT按键映射.ipa"
