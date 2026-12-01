@@ -208,7 +208,7 @@ index 2ee0178..6b876c1 100644
                  let old = connection
                  connection = nil
 diff --git a/App/Info.plist b/App/Info.plist
-index 5b56144..dc0757f 100644
+index 5b56144..bc9ee6c 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -17,9 +17,11 @@
@@ -216,7 +216,7 @@ index 5b56144..dc0757f 100644
  	<string>1.0.6</string>
  	<key>CFBundleVersion</key>
 -	<string>18</string>
-+	<string>20</string>
++	<string>21</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -532,10 +532,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..b33dc27
+index 0000000..6942acf
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,789 @@
+@@ -0,0 +1,806 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -951,6 +951,13 @@ index 0000000..b33dc27
 +    private func control(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
 +        let command = request.command
 +
++        // 抓包：除心跳与周期画面参数外，任何一条上行控制帧都原样打出来，
++        // 用来确认按键到底走哪条命令、payload 长什么样。
++        if command != Command.heartbeat && command != 0x20020 {
++            let hex = request.payload.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
++            log(String(format: "\(dashboard) 【抓包】控制 0x%08x（%d 字节）payload=", command, request.payload.count) + hex)
++        }
++
 +        // 仪表侧 ACK 是奇数；错误码族 0x8xxxxxxx 一律不回。回错等于协议错。
 +        if command & 1 == 1 || command & 0x8000_0000 != 0 {
 +            log(String(format: "\(dashboard) 忽略 ACK/错误码 0x%08x", command))
@@ -976,6 +983,12 @@ index 0000000..b33dc27
 +        case 0x40000:
 +            // 仪表准备开 RV 通道，不回。
 +            log("\(dashboard) 仪表打开 RV 通道")
++
++        case 0x10050:
++            // SN 校验通过后仪表发来的“进入投屏页/开启输入回传”请求。
++            // 之前我们只记日志不回，仪表可能因此不发按键。这里回一条 ACK。
++            try reply(socket, command)
++            log("\(dashboard) 已回输入通道确认 0x00010051")
 +
 +        case Command.queryTime:
 +            try sendTime(socket, request)
@@ -1142,6 +1155,10 @@ index 0000000..b33dc27
 +    }
 +
 +    private func media(_ socket: TailingSocket, _ request: TailingProtocol.Auxiliary) throws {
++        if request.command != Command.mediaHeartbeat {
++            let hex = request.payload.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")
++            log(String(format: "\(dashboard) 【抓包】媒体 0x%04x（%d 字节）payload=", request.command, request.payload.count) + hex)
++        }
 +        switch request.command {
 +        case Command.configCapture:
 +            let body = request.payload
