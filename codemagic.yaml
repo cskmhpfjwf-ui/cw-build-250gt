@@ -6,7 +6,7 @@ workflows:
     environment:
       xcode: latest
       vars:
-        PATCH_SHA: 0532afc6da74e7dc0f8cae8da405a7f5014a92135c8340b748bd32f711de2424
+        PATCH_SHA: c7e7f16e02bedc8ae17cd9f8f5f82c083da325d26717a6caac18696f00d0f505
         UP_REF: cffbf58513558f5ad3976c7497a57d0f3eab1494
     scripts:
       - name: 拉源码并打补丁
