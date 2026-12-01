@@ -208,7 +208,7 @@ index 2ee0178..6b876c1 100644
                  let old = connection
                  connection = nil
 diff --git a/App/Info.plist b/App/Info.plist
-index 5b56144..bc9ee6c 100644
+index 5b56144..b6e7818 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -17,9 +17,11 @@
@@ -216,7 +216,7 @@ index 5b56144..bc9ee6c 100644
  	<string>1.0.6</string>
  	<key>CFBundleVersion</key>
 -	<string>18</string>
-+	<string>21</string>
++	<string>22</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -532,7 +532,7 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..6942acf
+index 0000000..fffc6d9
 --- /dev/null
 +++ b/App/VogeConnection.swift
 @@ -0,0 +1,806 @@
@@ -1090,8 +1090,8 @@ index 0000000..6942acf
 +            "displayRotation": Identity.displayRotation,
 +            "width": Identity.displayWidth,
 +            "height": Identity.displayHeight,
-+            "enableAccessibility": false,
-+            "enableAOAHid": false,
++            "enableAccessibility": true,
++            "enableAOAHid": true,
 +            "mode": 1
 +        ])
 +        guard let payload else { return }
@@ -1114,7 +1114,7 @@ index 0000000..6942acf
 +        timers.append(timer)
 +        condition.unlock()
 +        timer.resume()
-+        log("\(dashboard) 每 3 秒下发一次画面参数 \(Identity.displayWidth)×\(Identity.displayHeight)")
++        log("\(dashboard) 每 3 秒下发一次画面参数 \(Identity.displayWidth)×\(Identity.displayHeight)（enableAccessibility=true enableAOAHid=true）")
 +    }
 +
 +    private func startHeartbeat(on socket: TailingSocket) {
