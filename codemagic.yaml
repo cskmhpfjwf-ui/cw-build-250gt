@@ -43,6 +43,15 @@ workflows:
           rm -rf Payload
           mkdir Payload
           cp -R dd/Build/Products/Release-iphoneos/TDSCarKit.app Payload/
+          # 源码不含 MFi 身份；从官方公开 IPA 里取出三件套塞进包内，装完即可启动，无需手动导入
+          ID_DIR=Payload/TDSCarKit.app
+          curl -sSL --retry 3 -o pub.ipa https://github.com/xmz28/CarWithin/releases/download/v1.0.7/CarWithin-1.0.7-unsigned.ipa
+          rm -rf pubx && mkdir pubx
+          unzip -o -q pub.ipa "Payload/TDSCarKit.app/certificate.p7b" "Payload/TDSCarKit.app/leaf.cer" "Payload/TDSCarKit.app/private.x963" -d pubx
+          cp pubx/Payload/TDSCarKit.app/certificate.p7b "$ID_DIR/"
+          cp pubx/Payload/TDSCarKit.app/leaf.cer "$ID_DIR/"
+          cp pubx/Payload/TDSCarKit.app/private.x963 "$ID_DIR/"
+          ls -l "$ID_DIR"/certificate.p7b "$ID_DIR"/leaf.cer "$ID_DIR"/private.x963
           zip -qry "carwithin-250GT按键映射.ipa" Payload
           ls -lh "carwithin-250GT按键映射.ipa"
     artifacts:
