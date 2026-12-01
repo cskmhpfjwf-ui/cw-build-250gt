@@ -208,7 +208,7 @@ index 2ee0178..6b876c1 100644
                  let old = connection
                  connection = nil
 diff --git a/App/Info.plist b/App/Info.plist
-index 5b56144..9d4b896 100644
+index 5b56144..dc0757f 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -17,9 +17,11 @@
@@ -216,7 +216,7 @@ index 5b56144..9d4b896 100644
  	<string>1.0.6</string>
  	<key>CFBundleVersion</key>
 -	<string>18</string>
-+	<string>19</string>
++	<string>20</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -532,10 +532,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..8b701f4
+index 0000000..b33dc27
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,751 @@
+@@ -0,0 +1,789 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -796,6 +796,13 @@ index 0000000..8b701f4
 +    private var pendingBack: DispatchWorkItem?
 +    private var pendingBackAt = Date.distantPast
 +
++    /// 确认键要等一小会儿再派发，才能认出「连按两次 = 播放/暂停」。
++    /// 0.35 s 是体感阈值：再长菜单就会觉得迟钝，再短双击容易判丢。
++    private static let selectDispatchDelay: TimeInterval = 0.35
++    private static let doubleSelectWindow: TimeInterval = 0.5
++    private var pendingSelect: DispatchWorkItem?
++    private var pendingSelectAt = Date.distantPast
++
 +    /// 按键语义统一在这里落地：单键直接转发，返回键延迟派发，
 +    /// 「返回+上/下」= 翻页，「返回」连按两次 = 退出投屏。
 +    private func handleKey(_ control: CarPlayControl) {
@@ -818,6 +825,37 @@ index 0000000..8b701f4
 +            pendingBack = work
 +            pendingBackAt = Date()
 +            scheduler.asyncAfter(deadline: .now() + Self.backDispatchDelay, execute: work)
++
++        case .select:
++            // 第二下确认落在窗口内 → 全局媒体键「播放/暂停」。
++            // 走媒体键而不是再发一次 select，是因为焦点未必停在播放控制条上。
++            if let pending = pendingSelect, Date().timeIntervalSince(pendingSelectAt) < Self.doubleSelectWindow {
++                pending.cancel()
++                pendingSelect = nil
++                pendingSelectAt = .distantPast
++                log("\(dashboard) 确认连按两次 → 播放/暂停")
++                onControl?(.playPause)
++                return
++            }
++            // 「返回 + 确认」→ Siri。长按没法用：仪表是否上报按键抬起未知，
++            // 一旦只报按下，长按判定会把每次确认真都当成 Siri。
++            if let pending = pendingBack, Date().timeIntervalSince(pendingBackAt) < Self.doubleBackWindow {
++                pending.cancel()
++                pendingBack = nil
++                pendingBackAt = .distantPast
++                log("\(dashboard) 返回+确认 → Siri")
++                onControl?(.siri)
++                return
++            }
++            let work = DispatchWorkItem { [weak self] in
++                guard let self else { return }
++                self.pendingSelect = nil
++                self.pendingSelectAt = .distantPast
++                self.onControl?(.select)
++            }
++            pendingSelect = work
++            pendingSelectAt = Date()
++            scheduler.asyncAfter(deadline: .now() + Self.selectDispatchDelay, execute: work)
 +
 +        case .knobPrevious, .knobNext:
 +            if let pending = pendingBack, Date().timeIntervalSince(pendingBackAt) < Self.doubleBackWindow {
