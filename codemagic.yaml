@@ -6,23 +6,23 @@ workflows:
     environment:
       xcode: latest
       vars:
-        PATCH_URL: https://aka.doubaocdn.com/s/kwtj9TgYU7
-        PATCH_SHA: 7b88f0efd692e9a40438b448025f98638f12f8664b258183ec3213a7af4e230e
+        PATCH_SHA: b6221b38373d6089a9923fb5bd01513c71e1820567afa6aa018e0964917cc9dc
         UP_REF: cffbf58513558f5ad3976c7497a57d0f3eab1494
     scripts:
       - name: 拉源码并打补丁
         script: |
           set -e
           cd "$CM_BUILD_DIR"
-          curl -fsSL "$PATCH_URL" -o voge-port.patch
-          ACTUAL=$(shasum -a 256 voge-port.patch | awk '{print $1}')
+          # 补丁文件就在本仓库根目录，不再走外网 CDN（之前那次 curl: (35) 就是 CDN 被对端重置）
+          test -f voge-port-keys.patch || { echo "仓库里缺少 voge-port-keys.patch"; exit 1; }
+          ACTUAL=$(shasum -a 256 voge-port-keys.patch | awk '{print $1}')
           echo "patch sha256 = $ACTUAL"
           [ "$ACTUAL" = "$PATCH_SHA" ] || { echo "补丁校验失败"; exit 1; }
           rm -rf upstream
           git clone https://github.com/xmz28/CarWithin.git upstream
           cd upstream
           git checkout "$UP_REF"
-          git apply --verbose ../voge-port.patch
+          git apply --verbose "$CM_BUILD_DIR/voge-port-keys.patch"
       - name: 编译
         script: |
           set -e
