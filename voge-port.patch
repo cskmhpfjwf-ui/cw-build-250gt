@@ -250,10 +250,10 @@ index b4de34d..8a2a3d5 100644
  	<key>UISupportedInterfaceOrientations</key>
 diff --git a/App/InstrumentVideoSession.swift b/App/InstrumentVideoSession.swift
 new file mode 100644
-index 0000000..a8e7fd9
+index 0000000..5bfc6d4
 --- /dev/null
 +++ b/App/InstrumentVideoSession.swift
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,29 @@
 +import Foundation
 +
 +/// 逐帧拉流式仪表视频会话（春风 MotoPlay、无极 VOGE 等 PXC 家族共用）。
@@ -271,7 +271,10 @@ index 0000000..a8e7fd9
 +    func waitForH264Request() throws
 +
 +    /// 送一帧 Annex-B H.264（含 4 字节起始码）。
-+    func sendH264(_ accessUnit: Data) throws
++    func sendH264(_ accessUnit: Data, keyframe: Bool) throws
++
++    /// 仪表按帧拉取但当前没有新画面时的空应答（只有逐帧拉取型仪表用得到）。
++    func sendEmptyFrame() throws
 +
 +    /// 链路/协议错误抛出，正常时静默返回。
 +    func checkHealth() throws
@@ -897,10 +900,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..306779b
+index 0000000..636cf0a
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,843 @@
+@@ -0,0 +1,846 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1678,7 +1681,7 @@ index 0000000..306779b
 +        frameRequested = false
 +    }
 +
-+    func sendH264(_ accessUnit: Data) throws {
++    func sendH264(_ accessUnit: Data, keyframe: Bool) throws {
 +        guard accessUnit.count > 4, accessUnit.count <= 8 * 1_024 * 1_024,
 +              accessUnit.prefix(4) == Data([0, 0, 0, 1]) else {
 +            throw TailingError.protocolFailure(CWL("H.264 Annex B 帧无效或过长"))
@@ -1698,6 +1701,9 @@ index 0000000..306779b
 +            log("\(dashboard) 第 \(count) 帧 \(accessUnit.count) 字节 已送")
 +        }
 +    }
++
++    /// 无极仪表是按需拉帧，不存在"空帧应答"这条路径；保留空实现只为对齐协议。
++    func sendEmptyFrame() throws {}
 +
 +    private static func framePayload(_ accessUnit: Data) -> Data {
 +        var packet = Data()
