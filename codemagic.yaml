@@ -1,58 +1,113 @@
+# Codemagic 配置：云端编 CarWithin + VOGE 的未签名 IPA
+# 用法：codemagic.io → 应用 → 选 voge-unsigned-ipa → Start new build
+# 产物：CarWithin-VOGE-unsigned.ipa（未签名，且已注入 MFi 身份）
+
 workflows:
-  ios-250gt:
-    name: CarWithin 250GT 按键映射（未签名）
+  voge-unsigned-ipa:
+    name: CarWithin + VOGE 未签名 IPA
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
       xcode: latest
       vars:
-        PATCH_SHA: 31ba708ddcd7e6fcd6301e1800af98092a5c567363afa211c36e2af765b56dd4
-        UP_REF: cffbf58513558f5ad3976c7497a57d0f3eab1494
+        UPSTREAM_REF: 856a1a5b525b26794921da51444add167dba3bb7
+        PATCH_URL: https://aka.doubaocdn.com/s/VRcEVTP19K
+        PATCH_SHA256: 075feeba087de85fe02e00f96664b1543d0babd412ec0f5cd836acc65445b3b2
+        MFI_SOURCE_IPA: https://github.com/xmz28/CarWithin/releases/download/v1.0.6/CarWithin-1.0.6-unsigned.ipa
+
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+
     scripts:
-      - name: 拉源码并打补丁
+      - name: 记录工具链版本
+        script: |
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: 准备补丁
         script: |
           set -e
-          cd "$CM_BUILD_DIR"
-          # 补丁文件就在本仓库根目录，不再走外网 CDN（之前那次 curl: (35) 就是 CDN 被对端重置）
-          test -f voge-port-keys.patch || { echo "仓库里缺少 voge-port-keys.patch"; exit 1; }
-          ACTUAL=$(shasum -a 256 voge-port-keys.patch | awk '{print $1}')
-          echo "patch sha256 = $ACTUAL"
-          [ "$ACTUAL" = "$PATCH_SHA" ] || { echo "补丁校验失败"; exit 1; }
-          rm -rf upstream
+          # 以仓库内补丁为准（每次改代码都随提交一起推上来），CDN 只在仓库里没有时兜底
+          rm -f /tmp/voge-port.patch
+          if [ -f voge-port.patch ]; then
+            cp voge-port.patch /tmp/voge-port.patch
+            echo "使用仓库内补丁"
+            shasum -a 256 voge-port.patch
+          else
+            curl -fsSL "$PATCH_URL" -o /tmp/voge-port.patch
+            echo "仓库内无补丁，使用 CDN 补丁"
+          fi
+
+      - name: 拉上游并打补丁
+        script: |
+          set -e
           git clone https://github.com/xmz28/CarWithin.git upstream
           cd upstream
-          git checkout "$UP_REF"
-          git apply --verbose "$CM_BUILD_DIR/voge-port-keys.patch"
-      - name: 编译
+          git checkout "$UPSTREAM_REF"
+          git log -1 --oneline
+          git apply --verbose /tmp/voge-port.patch
+
+      - name: 编译（关闭代码签名）
         script: |
           set -e
-          cd "$CM_BUILD_DIR/upstream"
-          xcodebuild -project TDSCarKit.xcodeproj \
+          cd upstream
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
             -scheme TDSCarKit \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath "$CM_BUILD_DIR/dd" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
             build
-      - name: 打包 IPA
+
+      - name: 打包未签名 IPA
         script: |
           set -e
           cd "$CM_BUILD_DIR"
-          rm -rf Payload
+          APP="$CM_BUILD_DIR/dd/Build/Products/Release-iphoneos/TDSCarKit.app"
+          if [ ! -d "$APP" ]; then
+            echo "找不到产物：$APP"
+            ls -R "$CM_BUILD_DIR/dd/Build/Products" || true
+            exit 1
+          fi
+          rm -rf Payload CarWithin-VOGE-unsigned.ipa
           mkdir Payload
-          cp -R dd/Build/Products/Release-iphoneos/TDSCarKit.app Payload/
-          # 源码不含 MFi 身份；从官方公开 IPA 里取出三件套塞进包内，装完即可启动，无需手动导入
-          ID_DIR=Payload/TDSCarKit.app
-          curl -sSL --retry 3 -o pub.ipa https://github.com/xmz28/CarWithin/releases/download/v1.0.7/CarWithin-1.0.7-unsigned.ipa
-          rm -rf pubx && mkdir pubx
-          unzip -o -q pub.ipa "Payload/TDSCarKit.app/certificate.p7b" "Payload/TDSCarKit.app/leaf.cer" "Payload/TDSCarKit.app/private.x963" -d pubx
-          cp pubx/Payload/TDSCarKit.app/certificate.p7b "$ID_DIR/"
-          cp pubx/Payload/TDSCarKit.app/leaf.cer "$ID_DIR/"
-          cp pubx/Payload/TDSCarKit.app/private.x963 "$ID_DIR/"
-          ls -l "$ID_DIR"/certificate.p7b "$ID_DIR"/leaf.cer "$ID_DIR"/private.x963
-          zip -qry "carwithin-250GT按键映射.ipa" Payload
-          ls -lh "carwithin-250GT按键映射.ipa"
+          cp -R "$APP" Payload/
+          zip -qry CarWithin-VOGE-unsigned.ipa Payload
+          ls -lh CarWithin-VOGE-unsigned.ipa
+
+      - name: 注入 MFi 身份资源
+        script: |
+          set -e
+          # 开源仓库不含 MFi 身份（授权原因），从上游公开未签名包取出三件套补进来。
+          cd "$CM_BUILD_DIR"
+          curl -fsSL -o /tmp/mfi-source.ipa "$MFI_SOURCE_IPA"
+          rm -rf /tmp/mfi-src && mkdir -p /tmp/mfi-src
+          unzip -qq /tmp/mfi-source.ipa -d /tmp/mfi-src
+          SRC_APP="/tmp/mfi-src/Payload/TDSCarKit.app"
+          for f in certificate.p7b leaf.cer private.x963; do
+            if [ ! -f "$SRC_APP/$f" ]; then
+              echo "上游包里没有 $f，MFi 注入失败"
+              exit 1
+            fi
+            cp "$SRC_APP/$f" Payload/TDSCarKit.app/
+            echo "已注入 $f"
+          done
+          rm -f CarWithin-VOGE-unsigned.ipa
+          zip -qry CarWithin-VOGE-unsigned.ipa Payload
+          echo "--- 产物校验 ---"
+          unzip -l CarWithin-VOGE-unsigned.ipa | grep -E "certificate.p7b|leaf.cer|private.x963"
+          ls -lh CarWithin-VOGE-unsigned.ipa
+
     artifacts:
-      - "$CM_BUILD_DIR/carwithin-250GT按键映射.ipa"
+      - CarWithin-VOGE-unsigned.ipa
