@@ -441,7 +441,7 @@ index b1934c0..f1e2c43 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..c9baee5 100644
+index e20cdee..326085f 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -495,14 +495,29 @@ index e20cdee..c9baee5 100644
      private var usesAutomaticZeehoAddress: Bool {
          if outputMode == .zeehoSEPlus { return zeehoSEPlusAutomaticSwitch.isOn }
          return (outputMode == .zeeho || outputMode == .zeehoAE4i) && zeeho62AutomaticSwitch.isOn
-@@ -224,6 +247,52 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -224,6 +247,67 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          default: return nil
          }
      }
-+    /// 无极仪表本次会话报上来的真实面板尺寸（含从缓存恢复的值）；改它会影响下一次 CarPlay 会话。
-+    private var instrumentRenderSize: (width: Int, height: Int)?
++    /// 5.9：面板尺寸按车型分别记，key 用 outputMode.rawValue。
++    /// 单值版本在 24/25/26 款之间来回切时会带着上一个车型的尺寸，
++    /// 表现为切档后第一把投屏画面被塞进错误画布（只占一角或拉伸）。
++    private var instrumentRenderSizeByMode: [String: (width: Int, height: Int)] = [:]
 +    /// 已经为哪个尺寸重启过，防止仪表反复上报不同值导致来回重启。
-+    private var instrumentRestartSize: (width: Int, height: Int)?
++    private var instrumentRestartSizeByMode: [String: (width: Int, height: Int)] = [:]
++
++    private var instrumentModeKey: String { String(outputMode.rawValue) }
++
++    /// 无极仪表本次会话报上来的真实面板尺寸（含从缓存恢复的值）；改它会影响下一次 CarPlay 会话。
++    private var instrumentRenderSize: (width: Int, height: Int)? {
++        get { instrumentRenderSizeByMode[instrumentModeKey] }
++        set { instrumentRenderSizeByMode[instrumentModeKey] = newValue }
++    }
++
++    private var instrumentRestartSize: (width: Int, height: Int)? {
++        get { instrumentRestartSizeByMode[instrumentModeKey] }
++        set { instrumentRestartSizeByMode[instrumentModeKey] = newValue }
++    }
 +    private static let instrumentSizeCachePrefix = "voge.renderSize."
 +
 +    private func cachedInstrumentSize() -> (width: Int, height: Int)? {
@@ -548,7 +563,7 @@ index e20cdee..c9baee5 100644
      private func updateCfmotoStatus(_ message: String) {
          cfmotoStatus.text = message
          cfmotoCardStatus.text = message
-@@ -317,9 +386,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -317,9 +401,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title))
      private enum HeadUnitOutput: Int {
          // Persisted in headUnitOutputV2. Append new modes after existing values.
@@ -560,7 +575,7 @@ index e20cdee..c9baee5 100644
          var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
          var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
          var zxmotoPresetAddress: String? {
-@@ -373,6 +442,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -373,6 +457,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              case .cfmoto675SRR: return .cfmoto675SRR
              case .benelliTRK: return .benelliTRK
              case .vogeDS800X: return .vogeDS800X
@@ -570,7 +585,7 @@ index e20cdee..c9baee5 100644
              case .zontes368E: return .zontes368E
              case .zontes368G: return .zontes368G
              case .zontes703RR: return .zontes703RR
-@@ -856,6 +928,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -856,6 +943,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              guard let self, self.running, self.outputMode.cfmoto else { return }
              self.updateCfmotoStatus(message)
          }
@@ -583,7 +598,7 @@ index e20cdee..c9baee5 100644
          receiver.onNinebotState = { [weak self] message in
              guard let self, self.running, self.outputMode.ninebotMode != nil else { return }
              self.updateNinebotStatus(message)
-@@ -1050,7 +1128,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1050,7 +1143,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          if let profile = outputMode.motorcycleProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
@@ -596,7 +611,7 @@ index e20cdee..c9baee5 100644
          }
          if let cfmoto = cfmotoProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-@@ -1387,8 +1469,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1387,8 +1484,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
              config.zeehoAddress = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
          }
@@ -617,7 +632,7 @@ index e20cdee..c9baee5 100644
              if profile.transport == .erya {
                  config.eryaVideoPort = UInt16(eryaVideoPortField.text ?? "") ?? 0
                  config.eryaControlPort = UInt16(eryaControlPortField.text ?? "") ?? 0
-@@ -2026,6 +2119,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2026,6 +2134,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          updateAirPlayStatus(CWL("等待启动 CarPlay。"))
          updateCarLifeStatus(CWL("等待启动 CarPlay。"))
          running = false
@@ -625,7 +640,7 @@ index e20cdee..c9baee5 100644
          sessionHasVehicleButton = false
          screenAdaptation?.cancel(); screenAdaptation = nil
          reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-@@ -2181,6 +2275,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2181,6 +2290,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zeehoAE4iFrameRateControl.isEnabled = value
          zeehoAE4iBitrateControl.isEnabled = value
          zeehoAE4iEncodeProfileControl.isEnabled = value
@@ -633,7 +648,7 @@ index e20cdee..c9baee5 100644
          cfmotoAddressField.isEnabled = value
          ninebotAddressField.isEnabled = value
          ninebot43AddressField.isEnabled = value
-@@ -2391,7 +2486,7 @@ extension ReceiverViewController {
+@@ -2391,7 +2501,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -642,7 +657,7 @@ index e20cdee..c9baee5 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2479,6 +2574,10 @@ extension ReceiverViewController {
+@@ -2479,6 +2589,10 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -653,7 +668,7 @@ index e20cdee..c9baee5 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +2679,13 @@ extension ReceiverViewController {
+@@ -2580,6 +2694,13 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -667,7 +682,7 @@ index e20cdee..c9baee5 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3047,9 +3153,19 @@ extension ReceiverViewController {
+@@ -3047,9 +3168,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -690,7 +705,7 @@ index e20cdee..c9baee5 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +3667,11 @@ extension ReceiverViewController {
+@@ -3551,6 +3682,11 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -702,7 +717,7 @@ index e20cdee..c9baee5 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3922,8 +4043,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4058,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -737,7 +752,7 @@ index e20cdee..c9baee5 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4274,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4289,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
