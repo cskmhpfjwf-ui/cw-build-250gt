@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..4b2db3d 100644
+index c8fcf80..268d788 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -61,7 +61,7 @@ index c8fcf80..4b2db3d 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -115,27 +128,30 @@ final class CfmotoOutput {
+@@ -115,28 +128,32 @@ final class CfmotoOutput {
  
          init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
               profile: CfmotoProfile, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
@@ -94,9 +94,11 @@ index c8fcf80..4b2db3d 100644
 -                let retryDelays = [1.5, 3.0, 5.0]
 +                let retryDelays = [0.4, 1.0, 2.0]
                  var disconnectedSince: TimeInterval?
++                var lastVogeWaitNotice: TimeInterval = 0
                  let identityProvider: () throws -> TailingIdentity =
                      profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load
-@@ -151,28 +167,55 @@ final class CfmotoOutput {
+                 while active {
+@@ -151,28 +168,55 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -159,7 +161,7 @@ index c8fcf80..4b2db3d 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +263,7 @@ final class CfmotoOutput {
+@@ -220,7 +264,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -168,7 +170,26 @@ index c8fcf80..4b2db3d 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -255,8 +298,8 @@ final class CfmotoOutput {
+@@ -232,6 +276,18 @@ final class CfmotoOutput {
+                             let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
+                             retryAttempt += 1
+                             onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
++                            if profile.voge {
++                                // 仪表热点掉了（手机离开仪表网段、或仪表自己关了热点）时，重连必然失败；
++                                // 这里只等 Wi-Fi 回来，别把有限的 3 分钟耗在无意义的敲门上。
++                                report("\(profile.label)链路已断，等待仪表热点恢复…")
++                                if now - lastVogeWaitNotice >= 15 {
++                                    lastVogeWaitNotice = now
++                                    let offline = Int(now - (disconnectedSince ?? now))
++                                    onLog("\(profile.label)等待仪表 Wi-Fi 恢复：已 \(offline) 秒收不到仪表回连，最多等 3 分钟")
++                                }
++                                sleepWhileActive(delay)
++                                continue
++                            }
+                             report("\(profile.label)断开，正在重连…")
+                             sleepWhileActive(delay)
+                             continue
+@@ -255,8 +311,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -179,7 +200,7 @@ index c8fcf80..4b2db3d 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +309,14 @@ final class CfmotoOutput {
+@@ -266,14 +322,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -196,7 +217,7 @@ index c8fcf80..4b2db3d 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +334,7 @@ final class CfmotoOutput {
+@@ -291,7 +347,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -417,10 +438,18 @@ index b1934c0..f1e2c43 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..a665b37 100644
+index e20cdee..c9baee5 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
-@@ -13,6 +13,15 @@ import ImageIO
+@@ -2,6 +2,7 @@ import UIKit
+ import SwiftUI
+ import Combine
+ import AVKit
++import Vision
+ #if !targetEnvironment(macCatalyst)
+ import VisionKit
+ #endif
+@@ -13,6 +14,15 @@ import ImageIO
  import UniformTypeIdentifiers
  import Security
  
@@ -436,7 +465,20 @@ index e20cdee..a665b37 100644
  final class ReceiverViewController: UIViewController, CLLocationManagerDelegate {
      private let receiver = NativeReceiver()
      private let antBMS = ANTBMSController()
-@@ -182,6 +191,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -29,6 +39,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+     private let ssidField = UITextField()
+     private let passwordField = UITextField()
+     private var passwordLoadedForSSID: String?
++    /// 最近一次「扫码导入仪表配网码」的结果，显示在无极设置页。
++    private var vogeImportSummary: String?
++    /// 是否按 Wi-Fi 名称/本机网段自动选无极档位（默认开）。
++    private var vogeAutoProfileEnabled: Bool {
++        UserDefaults.standard.object(forKey: "vogeAutoProfileEnabled") as? Bool ?? true
++    }
+     private let channelField = UITextField()
+     private let openNetworkSwitch = UISwitch()
+     private enum SoundOutput: Int, CaseIterable {
+@@ -182,6 +198,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          let index = max(0, min(zeehoAE4iEncodeProfileControl.selectedSegmentIndex, options.count - 1))
          return options[index]
      }
@@ -450,7 +492,7 @@ index e20cdee..a665b37 100644
      private var usesAutomaticZeehoAddress: Bool {
          if outputMode == .zeehoSEPlus { return zeehoSEPlusAutomaticSwitch.isOn }
          return (outputMode == .zeeho || outputMode == .zeehoAE4i) && zeeho62AutomaticSwitch.isOn
-@@ -224,6 +240,52 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -224,6 +247,52 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          default: return nil
          }
      }
@@ -503,7 +545,7 @@ index e20cdee..a665b37 100644
      private func updateCfmotoStatus(_ message: String) {
          cfmotoStatus.text = message
          cfmotoCardStatus.text = message
-@@ -317,9 +379,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -317,9 +386,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title))
      private enum HeadUnitOutput: Int {
          // Persisted in headUnitOutputV2. Append new modes after existing values.
@@ -515,7 +557,7 @@ index e20cdee..a665b37 100644
          var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
          var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
          var zxmotoPresetAddress: String? {
-@@ -373,6 +435,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -373,6 +442,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              case .cfmoto675SRR: return .cfmoto675SRR
              case .benelliTRK: return .benelliTRK
              case .vogeDS800X: return .vogeDS800X
@@ -525,7 +567,7 @@ index e20cdee..a665b37 100644
              case .zontes368E: return .zontes368E
              case .zontes368G: return .zontes368G
              case .zontes703RR: return .zontes703RR
-@@ -856,6 +921,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -856,6 +928,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              guard let self, self.running, self.outputMode.cfmoto else { return }
              self.updateCfmotoStatus(message)
          }
@@ -538,7 +580,7 @@ index e20cdee..a665b37 100644
          receiver.onNinebotState = { [weak self] message in
              guard let self, self.running, self.outputMode.ninebotMode != nil else { return }
              self.updateNinebotStatus(message)
-@@ -1050,7 +1121,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1050,7 +1128,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          if let profile = outputMode.motorcycleProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
@@ -551,9 +593,20 @@ index e20cdee..a665b37 100644
          }
          if let cfmoto = cfmotoProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-@@ -1389,6 +1464,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1387,8 +1469,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+             config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
+             config.zeehoAddress = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
          }
-         if let profile = outputMode.motorcycleProfile {
+-        if let profile = outputMode.motorcycleProfile {
++        if var profile = outputMode.motorcycleProfile {
++            // 无极：同一套协议、不同年款。按当前 Wi-Fi 名称（或本机网段）自动落到对应档位，
++            // 免得选错档导致首播尺寸不符、仪表多一次重开会话；用户主动关掉开关时以手动选择为准。
++            if profile.voge, vogeAutoProfileEnabled,
++               let auto = VogeAutoProfile.match(ssid: UserDefaults.standard.string(forKey: "wifiSSID"),
++                                                ipv4: ReceiverConfiguration.wifiIPv4Address()),
++               auto != profile {
++                profile = auto
++            }
              config.motorcycleProfile = profile
 +            if profile.voge {
 +                config.vogeBitrateCap = selectedVogeBitrateCap.bitsPerSecond
@@ -561,7 +614,7 @@ index e20cdee..a665b37 100644
              if profile.transport == .erya {
                  config.eryaVideoPort = UInt16(eryaVideoPortField.text ?? "") ?? 0
                  config.eryaControlPort = UInt16(eryaControlPortField.text ?? "") ?? 0
-@@ -2026,6 +2104,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2026,6 +2119,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          updateAirPlayStatus(CWL("等待启动 CarPlay。"))
          updateCarLifeStatus(CWL("等待启动 CarPlay。"))
          running = false
@@ -569,7 +622,7 @@ index e20cdee..a665b37 100644
          sessionHasVehicleButton = false
          screenAdaptation?.cancel(); screenAdaptation = nil
          reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-@@ -2181,6 +2260,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2181,6 +2275,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zeehoAE4iFrameRateControl.isEnabled = value
          zeehoAE4iBitrateControl.isEnabled = value
          zeehoAE4iEncodeProfileControl.isEnabled = value
@@ -577,7 +630,7 @@ index e20cdee..a665b37 100644
          cfmotoAddressField.isEnabled = value
          ninebotAddressField.isEnabled = value
          ninebot43AddressField.isEnabled = value
-@@ -2391,7 +2471,7 @@ extension ReceiverViewController {
+@@ -2391,7 +2486,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -586,7 +639,7 @@ index e20cdee..a665b37 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2479,6 +2559,10 @@ extension ReceiverViewController {
+@@ -2479,6 +2574,10 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -597,7 +650,7 @@ index e20cdee..a665b37 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +2664,13 @@ extension ReceiverViewController {
+@@ -2580,6 +2679,13 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -611,22 +664,30 @@ index e20cdee..a665b37 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3047,7 +3138,13 @@ extension ReceiverViewController {
+@@ -3047,9 +3153,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
 -                return [SettingsSection(profile.title, footer: profile.instructions, [.info(CWL("仪表画面"), profile.detail)]),
+-                    viewAreaSection(),
+-                    SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])]
 +                let detail: String
 +                if profile.voge, let reported = instrumentRenderSize ?? cachedInstrumentSize() {
 +                    detail = "\(reported.width)×\(reported.height) · 跟随仪表上报（档案 \(profile.width)×\(profile.height)）"
 +                } else {
 +                    detail = profile.detail
 +                }
-+                return [SettingsSection(profile.title, footer: profile.instructions, [.info(CWL("仪表画面"), detail)]),
-                     viewAreaSection(),
-                     SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])]
++                var sections: [SettingsSection] = [
++                    SettingsSection(profile.title, footer: profile.instructions, [.info(CWL("仪表画面"), detail)]),
++                    viewAreaSection()
++                ]
++                if profile.voge { sections.append(self.vogeLinkSection()) }
++                sections.append(SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)]))
++                return sections
              }
-@@ -3551,6 +3648,11 @@ extension ReceiverViewController {
+             if let cfmoto = cfmotoProfile {
+                 let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
+@@ -3551,6 +3667,11 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -638,7 +699,7 @@ index e20cdee..a665b37 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3922,8 +4024,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4043,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -673,6 +734,128 @@ index e20cdee..a665b37 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
+@@ -4128,3 +4274,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+     }
+ }
+ #endif
++
++// MARK: - 无极：扫码导入配网码 + 按 Wi-Fi 自动切档
++
++extension ReceiverViewController: UIImagePickerControllerDelegate, UINavigationControllerDelegate {
++    /// 无极设置页里的一块：扫码导入 + 自动切档开关 + 最近结果。
++    fileprivate func vogeLinkSection() -> SettingsSection {
++        let toggle = UISwitch()
++        toggle.isOn = vogeAutoProfileEnabled
++        toggle.addTarget(self, action: #selector(vogeAutoProfileToggleChanged(_:)), for: .valueChanged)
++        let note = UILabel()
++        note.font = .preferredFont(forTextStyle: .footnote)
++        note.textColor = .secondaryLabel
++        note.numberOfLines = 0
++        note.text = vogeImportSummary
++        note.isHidden = vogeImportSummary == nil
++        return SettingsSection(CWL("无极（Voge）"), footer: CWL("扫码可把仪表配网页二维码里的 Wi-Fi 名称与密码直接导入，省得手输；加入过一次后 iOS 会自动回连该热点。打开自动切档后，启动投屏前按 Wi-Fi 名称或本机网段自动选中车型档位。"), [
++            .action(CWL("扫码导入仪表配网码"), icon: ("qrcode.viewfinder", .systemBlue), detail: { [weak self] in self?.vogeImportSummary }) { [weak self] in
++                self?.importVogePairingCode()
++            },
++            .control(CWL("按 Wi-Fi 自动切档"), icon: ("wand.and.stars", .systemPurple), toggle),
++            .note(note)
++        ])
++    }
++
++    @objc fileprivate func vogeAutoProfileToggleChanged(_ sender: UISwitch) {
++        UserDefaults.standard.set(sender.isOn, forKey: "vogeAutoProfileEnabled")
++        reloadVisibleSettings()
++    }
++
++    fileprivate func importVogePairingCode() {
++        let alert = UIAlertController(title: CWL("导入仪表配网码"),
++                                      message: CWL("对着仪表「配网」页的二维码拍照，或把咕咕行/无极 App 里的配网码复制后粘贴进来。"),
++                                      preferredStyle: .actionSheet)
++        if UIImagePickerController.isSourceTypeAvailable(.camera) {
++            alert.addAction(UIAlertAction(title: CWL("拍照扫描"), style: .default) { [weak self] _ in self?.presentVogeScanner() })
++        }
++        alert.addAction(UIAlertAction(title: CWL("从剪贴板粘贴"), style: .default) { [weak self] _ in
++            guard let self else { return }
++            let text = UIPasteboard.general.string ?? ""
++            if text.isEmpty { self.setVogeImportSummary(CWL("剪贴板里没有内容。")) } else { self.applyVogePairingCode(text) }
++        })
++        alert.addAction(UIAlertAction(title: CWL("取消"), style: .cancel))
++        if let pop = alert.popoverPresentationController {
++            pop.sourceView = view
++            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
++        }
++        present(alert, animated: true)
++    }
++
++    private func presentVogeScanner() {
++        let picker = UIImagePickerController()
++        picker.sourceType = .camera
++        picker.delegate = self
++        picker.allowsEditing = false
++        present(picker, animated: true)
++    }
++
++    private func setVogeImportSummary(_ text: String?) {
++        vogeImportSummary = text
++        reloadVisibleSettings()
++    }
++
++    /// 从二维码/粘贴内容里取 SSID 与密码，写进 Wi-Fi 表单并保存预设。
++    fileprivate func applyVogePairingCode(_ text: String) {
++        guard let credentials = VogePairingCode.parse(text) else {
++            setVogeImportSummary(CWL("这张二维码里没有 Wi-Fi 信息（缺少 ssid 或 pwd）。"))
++            return
++        }
++        ssidField.text = credentials.ssid
++        passwordLoadedForSSID = credentials.ssid
++        openNetworkSwitch.isOn = credentials.password.isEmpty
++        passwordField.text = credentials.password
++        if credentials.password.isEmpty {
++            setVogeImportSummary(CWL("已识别仪表 {1}，该热点为开放网络，已保存预设“{2}”。",
++                                     [credentials.modelID ?? CWL("Wi-Fi"), credentials.ssid]))
++            _ = saveCurrentWiFiPreset()
++            return
++        }
++        guard saveCurrentWiFiPreset() else {
++            setVogeImportSummary(passwordStatus.text ?? CWL("识别到“{1}”，但保存预设失败。", [credentials.ssid]))
++            return
++        }
++        UIPasteboard.general.string = credentials.password
++        setVogeImportSummary(CWL("已导入“{1}”，密码已复制，去系统设置加入该热点一次即可。", [credentials.ssid]))
++    }
++
++    private func handleVogeScanPayloads(_ payloads: [String]) {
++        guard !payloads.isEmpty else {
++            setVogeImportSummary(CWL("没识别到二维码，请避开反光重新拍。"))
++            return
++        }
++        for payload in payloads where VogePairingCode.parse(payload) != nil {
++            applyVogePairingCode(payload)
++            return
++        }
++        setVogeImportSummary(CWL("这张二维码里没有 Wi-Fi 信息（缺少 ssid 或 pwd）。"))
++    }
++
++    func imagePickerController(_ picker: UIImagePickerController,
++                                      didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
++        picker.dismiss(animated: true)
++        guard let image = info[.originalImage] as? UIImage, let cgImage = image.cgImage else {
++            setVogeImportSummary(CWL("没能读取这张照片。"))
++            return
++        }
++        let request = VNDetectBarcodesRequest { [weak self] request, _ in
++            let payloads = (request.results as? [VNBarcodeObservation])?.compactMap { $0.payloadStringValue } ?? []
++            DispatchQueue.main.async { self?.handleVogeScanPayloads(payloads) }
++        }
++        DispatchQueue.global(qos: .userInitiated).async {
++            try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
++        }
++    }
++
++    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
++        picker.dismiss(animated: true)
++    }
++}
 diff --git a/App/TailingSocket.swift b/App/TailingSocket.swift
 index 1179902..4e7d433 100644
 --- a/App/TailingSocket.swift
@@ -714,7 +897,7 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..7a77405
+index 0000000..306779b
 --- /dev/null
 +++ b/App/VogeConnection.swift
 @@ -0,0 +1,843 @@
@@ -931,7 +1114,7 @@ index 0000000..7a77405
 +                let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 3) }
 +                let text = String(data: reply.payload, encoding: .utf8) ?? ""
 +                if reply.command == Command.wakeProbeAck {
-+                    log("\(dashboard) 敲门#\(attempt) \(package) → 仪表应答 0x70000011 \(text)，转入 10930 长连保活")
++                    log("\(dashboard) 敲门#\(attempt) \(package) → 已核对仪表投屏探测应答 0x70000011 \(text)，等仪表回连 10922，并转入 10930 长连保活")
 +                } else {
 +                    log("\(dashboard) 敲门#\(attempt) \(package) → 0x\(String(format: "%08x", reply.command)) \(text)，转入 10930 长连保活")
 +                }
@@ -1559,6 +1742,110 @@ index 0000000..7a77405
 +        condition.unlock()
 +        activeTimers.forEach { $0.setEventHandler {}; $0.cancel() }
 +        sockets.forEach { $0.close() }
++    }
++}
+diff --git a/App/WiFiPresetStore.swift b/App/WiFiPresetStore.swift
+index 10b7457..935fb72 100644
+--- a/App/WiFiPresetStore.swift
++++ b/App/WiFiPresetStore.swift
+@@ -68,3 +68,99 @@ enum WiFiPresetStore {
+         }
+     }
+ }
++
++// MARK: - 无极仪表配网码解析
++
++/// 从仪表配网页二维码里取出 Wi-Fi 凭据。
++/// 兼容三类载荷：
++///   1. 标准 Wi-Fi 二维码 `WIFI:T:WPA;S:VOGE-5G-1234;P:12345678;;`
++///   2. JSON（`{"ssid":…,"pwd":…}` / `password` / `modelId` 都认）
++///   3. 任意 URL 的 query（`?ssid=…&pwd=…`，咕咕行/无极配网码常见）
++enum VogePairingCode {
++    struct Credentials: Equatable {
++        let ssid: String
++        let password: String
++        let modelID: String?
++    }
++
++    static func parse(_ raw: String) -> Credentials? {
++        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard !text.isEmpty else { return nil }
++        if let found = parseWiFiURI(text) { return found }
++        if let found = parseJSON(text) { return found }
++        if let components = URLComponents(string: text) {
++            let query = dictionary(from: components.queryItems)
++            if let found = credentials(from: query) { return found }
++        }
++        return nil
++    }
++
++    /// `WIFI:T:WPA;S:xxx;P:xxx;;` —— 字段里 `\` 是转义符。
++    private static func parseWiFiURI(_ text: String) -> Credentials? {
++        guard text.uppercased().hasPrefix("WIFI:") else { return nil }
++        var fields: [String: String] = [:]
++        var key = ""
++        var value = ""
++        var escaped = false
++        for character in text.dropFirst(5) {
++            if escaped { value.append(character); escaped = false; continue }
++            switch character {
++            case "\\": escaped = true
++            case ";":
++                if !key.isEmpty { fields[key.uppercased()] = value }
++                key = ""; value = ""
++            case ":" where key.isEmpty:
++                key = value; value = ""
++            default: value.append(character)
++            }
++        }
++        if !key.isEmpty { fields[key.uppercased()] = value }
++        guard let ssid = fields["S"], !ssid.isEmpty else { return nil }
++        let password = fields["P"] ?? ""
++        return Credentials(ssid: ssid, password: password, modelID: fields["M"])
++    }
++
++    private static func parseJSON(_ text: String) -> Credentials? {
++        guard text.hasPrefix("{"), let data = text.data(using: .utf8),
++              let parsed = try? JSONSerialization.jsonObject(with: data),
++              let object = parsed as? [String: Any] else { return nil }
++        return credentials(from: object)
++    }
++
++    private static func credentials(from source: [String: Any]?) -> Credentials? {
++        guard let source else { return nil }
++        let ssid = (source["ssid"] ?? source["SSID"] ?? source["s"] ?? source["wifiName"]).map { "\($0)" } ?? ""
++        guard !ssid.isEmpty else { return nil }
++        let password = (source["pwd"] ?? source["password"] ?? source["pass"] ?? source["P"]).map { "\($0)" } ?? ""
++        let model = (source["modelid"] ?? source["modelId"] ?? source["model"]).map { "\($0)" }
++        return Credentials(ssid: ssid, password: password, modelID: model)
++    }
++
++    private static func dictionary(from items: [URLQueryItem]?) -> [String: Any] {
++        var values: [String: Any] = [:]
++        for item in items ?? [] where !item.name.isEmpty {
++            values[item.name.lowercased()] = item.value ?? ""
++        }
++        return values
++    }
++}
++
++// MARK: - 按 Wi-Fi 名称 / 本机网段自动切档
++
++/// 无极仪表同一套协议、不同年款：DS625X 802.11 热点名以 `VOGE-` 起、网段 192.168.13.x；
++/// 250GT 以 `VOGE-5G-` 起、网段 192.168.0.x（部分固件也用 13.x）。
++/// 打开「按 Wi-Fi 自动切档」后，启动投屏前按这两条线索自动选中对应档位，
++/// 免去手动选错档导致首播尺寸不符、多一次重开会话。
++enum VogeAutoProfile {
++    static func match(ssid: String?, ipv4: String?) -> MotorcycleProfile? {
++        if let ssid, !ssid.isEmpty {
++            let upper = ssid.uppercased()
++            if upper.hasPrefix("VOGE-5G") { return .voge250GT }
++            if upper.hasPrefix("VOGE") { return .vogeDS625X }
++        }
++        guard let ipv4, let second = ipv4.split(separator: ".").dropFirst().first, let third = Int(second) else { return nil }
++        if third == 0 { return .voge250GT }
++        if third == 13 { return .vogeDS625X }
++        return nil
 +    }
 +}
 diff --git a/TDSCarKit.xcodeproj/project.pbxproj b/TDSCarKit.xcodeproj/project.pbxproj
