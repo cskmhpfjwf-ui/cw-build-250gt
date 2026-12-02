@@ -900,10 +900,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..636cf0a
+index 0000000..41cdfd2
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,846 @@
+@@ -0,0 +1,879 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1010,6 +1010,8 @@ index 0000000..636cf0a
 +    /// 根本不发 0x20000，仪表等不到前台状态就静默断开（实测 0x10011 之后约 1 秒断，
 +    /// 13 次会话全一样），所以这里允许在握手后主动启动。
 +    private var displayConfigurationStarted = false
++    /// 5.9：未识别命令的日志限流计数（同一个命令最多打印 3 次，避免仪表高频重发刷爆日志）。
++    private var unknownCommandCounts: [UInt32: Int] = [:]
 +    private var lastPayload: Data?
 +    private var framesSent = 0
 +    private var polls = 0
@@ -1186,7 +1188,18 @@ index 0000000..636cf0a
 +                        } else {
 +                            log("\(dashboard) TCP\(port) 链路中断：\(error.localizedDescription)")
 +                        }
-+                        if port != Port.media { fail(error) }
++                        // 5.9：控制口（10921/10920/10711）断开时，只要媒体口还在推流就保持会话，
++                        // 不把整条链路拆掉重连 —— 否则一次控制口抖动就换来两分钟黑屏。
++                        if port != Port.media {
++                            condition.lock()
++                            let stillStreaming = mediaStarted && (video != nil || rvData != nil)
++                            condition.unlock()
++                            if stillStreaming {
++                                log("\(dashboard) 控制通道断开，但媒体已在推流，保持会话不重连")
++                            } else {
++                                fail(error)
++                            }
++                        }
 +                    }
 +                    release(socket)
 +                }
@@ -1264,9 +1277,29 @@ index 0000000..636cf0a
 +
 +        default:
 +            // 5.4：未知命令必须留 hex，否则只能看到长度（42 字节这种）根本没法对协议。
-+            log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）hex=%@",
-+                       command, request.payload.count, Self.hexPreview(request.payload)))
++            // 5.9：未识别命令照官方 SDK 的统一回包规则回 cmd+1（body 空）。
++            // 不回的话仪表把这条当未完成，攒够次数就判定投屏链路死了 —— 实车表现就是两分钟一断。
++            let shown = noteUnknownCommand(command)
++            if shown {
++                log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）hex=%@",
++                           command, request.payload.count, Self.hexPreview(request.payload)))
++            }
++            try reply(socket, command)
++            if shown {
++                log(String(format: "\(dashboard) 已回 ACK 0x%08x（照官方 SDK 的统一回包规则）", command))
++            }
 +        }
++    }
++
++    /// 5.9：这些命令只回 ACK、不刷日志（仪表会高频重发，日志会被淹掉）。
++    private static let silentCommands: Set<UInt32> = []
++
++    private func noteUnknownCommand(_ command: UInt32) -> Bool {
++        if Self.silentCommands.contains(command) { return false }
++        condition.lock(); defer { condition.unlock() }
++        let count = (unknownCommandCounts[command] ?? 0) + 1
++        unknownCommandCounts[command] = count
++        return count <= 3
 +    }
 +
 +    /// 未知命令的十六进制预览：最长 64 字节，够看清命令体是不是 JSON。
