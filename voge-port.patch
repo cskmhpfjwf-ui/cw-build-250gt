@@ -933,10 +933,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..527024a
+index 0000000..8aa9fb2
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,924 @@
+@@ -0,0 +1,970 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1037,6 +1037,12 @@ index 0000000..527024a
 +    private var rvData: TailingSocket?
 +    private var configured = false
 +    private var mediaStarted = false
++    /// v13：对时改成“先观察、后补发”。判断依据从型号/HUID 文本换成运行时行为，
++    /// 避免同一台车有时被当成新款、有时被当成老款，导致仪表时间时而改动、时而不动。
++    private var receivedTimeRequest = false
++    private var proactiveTimeSent = false
++    private var timeSyncWindowStarted = false
++    private static let timeSyncWindowSeconds: Double = 4
 +    private var frameRequested = false
 +    private var negotiated = PxcConnection.MediaSize(width: 1024, height: 608, fps: 30)
 +    /// 上一次 0x20020 里声明的画布尺寸，用于只在尺寸变化时打日志。
@@ -1308,7 +1314,12 @@ index 0000000..527024a
 +            log("\(dashboard) 仪表打开 RV 通道")
 +
 +        case Command.queryTime:
++            // v13：仪表自己来要时间 → 说明是新款固件，只被动应答，本会话不再主动推送。
++            condition.lock()
++            receivedTimeRequest = true
++            condition.unlock()
 +            try sendTime(socket, command: request.command)
++            log("\(dashboard) 收到仪表校时请求 0x10450，已被动应答（本会话不再主动推送时间）")
 +
 +        case Command.checkSN:
 +            try checkSerialNumber(socket, request)
@@ -1441,6 +1452,44 @@ index 0000000..527024a
 +        log("\(dashboard) \(proactive ? "主动对时" : "对时")下发 0x\(String(format: "%08x", command &+ 1)) \(String(data: json, encoding: .utf8) ?? "")")
 +    }
 +
++    /// v13：会话就绪后先开一个观察窗（默认 4 秒）。
++    /// 窗口内收到仪表自己的 0x10450 → 判为新款固件，只被动应答，绝不主动写时间；
++    /// 窗口内一直没收到 → 判为老款固件，主动补发一次，且本会话不再重复。
++    /// 这样“是不是老款”不再依赖 HUID/型号文本，同一台车每次行为一致。
++    private func startTimeSyncWindow(_ reason: String) {
++        condition.lock()
++        if timeSyncWindowStarted || closed { condition.unlock(); return }
++        timeSyncWindowStarted = true
++        condition.unlock()
++        log("\(dashboard) 对时观察窗口开始（\(Int(Self.timeSyncWindowSeconds)) 秒）：\(reason)")
++
++        let timer = DispatchSource.makeTimerSource(queue: scheduler)
++        timer.schedule(deadline: .now() + Self.timeSyncWindowSeconds)
++        timer.setEventHandler { [weak self] in
++            guard let self else { return }
++            var shouldPush = false
++            var answered = false
++            self.condition.lock()
++            answered = self.receivedTimeRequest
++            if !self.receivedTimeRequest && !self.proactiveTimeSent && !self.closed {
++                self.proactiveTimeSent = true
++                shouldPush = true
++            }
++            self.condition.unlock()
++            if shouldPush {
++                self.pushTimeNow("窗口期未收到 0x10450")
++                self.log("\(self.dashboard) 对时：窗口期未收到 0x10450，判定为老款固件，已主动下发一次（本会话仅此一次）")
++            } else if answered {
++                self.log("\(self.dashboard) 对时：仪表已自行请求过 0x10450，本会话不再主动推送时间")
++            }
++        }
++        condition.lock()
++        if closed { condition.unlock(); timer.cancel(); timer.resume(); return }
++        timers.append(timer)
++        condition.unlock()
++        timer.resume()
++    }
++
 +    /// v12：主动把时间推给仪表（不等它发 0x10450）。开流成功、退出投屏前各补一次。
 +    private func pushTimeNow(_ label: String) {
 +        guard let socket = controlSocket else { return }
@@ -1511,10 +1560,10 @@ index 0000000..527024a
 +                self.fail(error)
 +                return
 +            }
-+            // v12：主动对时。24 款仪表整场会话不发 0x10450，被动等就永远对不上表。
-+            // 连上立刻推一次，之后每 200 次（10 分钟）补一次；开流成功和退出投屏前还会各补一次。
-+            if ticks == 1 || ticks % 200 == 0 {
-+                try? self.sendTime(socket, command: Command.queryTime, proactive: true)
++            // v13：不再无条件主动对时。第一次下发画布参数时开 4 秒观察窗，
++            // 窗口内没等到仪表自己的 0x10450，才按老款固件补发一次（全程仅一次）。
++            if ticks == 1 {
++                self.startTimeSyncWindow("画布参数通道就绪")
 +            }
 +            // 30 秒还没收到仪表上报的尺寸（0x0010），明确写进日志，方便判断是不是面板档选错。
 +            if ticks == 10 && !configured {
@@ -1636,8 +1685,8 @@ index 0000000..527024a
 +            condition.unlock()
 +            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
 +            log("\(dashboard) 仪表要求开流，已回 0x0071，等待 10920 逐帧拉取")
-+            // v12：画面真正开流 = 会话已就绪，这时补一次对时最稳（连上瞬间有的固件还没开在车机页）。
-+            pushTimeNow("开流后")
++            // v13：开流 = 会话已就绪，这里只是开观察窗，不直接写仪表时间。
++            startTimeSyncWindow("画面开流后")
 +
 +        case Command.dataNext:
 +            // 10920 才是拉帧通道，这里收到按协议忽略。
@@ -1708,7 +1757,7 @@ index 0000000..527024a
 +            condition.unlock()
 +            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
 +            log("\(dashboard) [10711] 仪表要求开流，已回 0x0071，等 10710 逐帧拉取")
-+            pushTimeNow("开流后")
++            startTimeSyncWindow("RV 通道开流后")
 +
 +        case RvCommand.screenEvent:
 +            break
@@ -1854,9 +1903,6 @@ index 0000000..527024a
 +        lastPayload = nil
 +        condition.broadcast()
 +        condition.unlock()
-+        // v12：退出投屏前的最后一次对时。用户痛点是"投屏一退，仪表时间就乱"，
-+        // 就在断开前用还活着的 10922 再写一次，让仪表 RTC 落在正确时间上。
-+        pushTimeNow("退出投屏前")
 +        activeTimers.forEach { $0.setEventHandler {}; $0.cancel() }
 +        sockets.forEach { $0.close() }
 +    }
