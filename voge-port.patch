@@ -933,10 +933,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..8aa9fb2
+index 0000000..061adcb
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,970 @@
+@@ -0,0 +1,1010 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1452,6 +1452,44 @@ index 0000000..8aa9fb2
 +        log("\(dashboard) \(proactive ? "主动对时" : "对时")下发 0x\(String(format: "%08x", command &+ 1)) \(String(data: json, encoding: .utf8) ?? "")")
 +    }
 +
++    /// v14：24 款专用 —— 画面真正推上仪表后再补一次对时，直接用手机当前时间覆盖仪表时间。
++    /// 只挂在旧 RV 通道（24 款 SR250GT）；25/26 款与 SR450X 不走这里，避免把已经对好的表改坏。
++    private var legacySecondTimeSyncStarted = false
++
++    private func scheduleLegacySecondTimeSync(attempt: Int = 0) {
++        condition.lock()
++        if closed || !mediaStarted { condition.unlock(); return }
++        if attempt == 0 {
++            if legacySecondTimeSyncStarted { condition.unlock(); return }
++            legacySecondTimeSyncStarted = true
++        }
++        condition.unlock()
++
++        let timer = DispatchSource.makeTimerSource(queue: scheduler)
++        timer.schedule(deadline: .now() + (attempt == 0 ? 2 : 1.5))
++        timer.setEventHandler { [weak self] in
++            guard let self else { return }
++            self.condition.lock()
++            let active = !self.closed && self.mediaStarted
++            let sent = self.framesSent
++            self.condition.unlock()
++            guard active else { return }
++            if sent > 0 {
++                self.pushTimeNow("投屏画面已出（24 款补发对时）")
++                self.log("\(self.dashboard) 对时：24 款画面已出（第 \(sent) 帧），已按手机时间再下发一次")
++            } else if attempt < 2 {
++                self.scheduleLegacySecondTimeSync(attempt: attempt + 1)
++            } else {
++                self.log("\(self.dashboard) 对时：24 款 5 秒内未出画面，跳过补发（保留开流时那一次）")
++            }
++        }
++        condition.lock()
++        if closed { condition.unlock(); timer.cancel(); timer.resume(); return }
++        timers.append(timer)
++        condition.unlock()
++        timer.resume()
++    }
++
 +    /// v13：会话就绪后先开一个观察窗（默认 4 秒）。
 +    /// 窗口内收到仪表自己的 0x10450 → 判为新款固件，只被动应答，绝不主动写时间；
 +    /// 窗口内一直没收到 → 判为老款固件，主动补发一次，且本会话不再重复。
@@ -1758,6 +1796,8 @@ index 0000000..8aa9fb2
 +            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
 +            log("\(dashboard) [10711] 仪表要求开流，已回 0x0071，等 10710 逐帧拉取")
 +            startTimeSyncWindow("RV 通道开流后")
++            // v14：24 款（旧 RV 通道）出画面后再补一次对时；其它车型不受影响。
++            if legacyRV { scheduleLegacySecondTimeSync() }
 +
 +        case RvCommand.screenEvent:
 +            break
