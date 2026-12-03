@@ -284,10 +284,10 @@ index 0000000..5bfc6d4
 +
 +extension PxcConnection: InstrumentVideoSession {}
 diff --git a/App/MotorcycleProfile.swift b/App/MotorcycleProfile.swift
-index 8629be4..c5983bb 100644
+index 8629be4..a2e213a 100644
 --- a/App/MotorcycleProfile.swift
 +++ b/App/MotorcycleProfile.swift
-@@ -2,8 +2,10 @@ import Foundation
+@@ -2,8 +2,12 @@ import Foundation
  
  /// Stable IDs are saved independently of menu order. All added profiles await CarWithin road tests.
  enum MotorcycleProfile: String, CaseIterable {
@@ -296,10 +296,12 @@ index 8629be4..c5983bb 100644
      case kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, koveInstrument, ns150la, sundiroNS125LA
 +    /// 24 款 SR250GT 单独一档：7 寸 800×480，唤醒后走旧 RV 通道 10711/10710（与 25/26 款不同）。
 +    case voge250GT24
++    /// SR450X：协议完全沿用 250GT（25/26 款那套 PXC 会话），面板尺寸不写死，交给仪表 0x0010 自适应。
++    case vogeSR450X
  
      enum Transport { case easyConn, yunmo, thinkerRide, shouqu, erya }
      var transport: Transport {
-@@ -18,7 +20,9 @@ enum MotorcycleProfile: String, CaseIterable {
+@@ -18,7 +22,10 @@ enum MotorcycleProfile: String, CaseIterable {
      var title: String {
          let names: [Self: String] = [
              .cfmoto700MT: "春风 700MT-ADV", .cfmoto800MT: "春风 800MT", .cfmoto675SRR: "春风 675SRR",
@@ -307,16 +309,17 @@ index 8629be4..c5983bb 100644
 +            .benelliTRK: "贝纳利 TRK 502/702/702X", .vogeDS800X: "无极 DS800X", .vogeDS625X: "无极 DS625X 7 寸（2026 款）",
 +            .voge250GT: "无极 250GT 7 寸（2025/26 款）", .zontes368E: "升仕 368E",
 +            .voge250GT24: "无极 SR250GT 7 寸（2024 款）",
++            .vogeSR450X: "无极 SR450X 7 寸",
              .zontes368G: "升仕 368G", .zontes703RR: "升仕 703RR", .qjSRT550: "钱江 SRT550",
              .kove625X: "凯越 625X", .moriniXCape1200: "摩托莫里尼 X-Cape 1200",
              .kove450Rally: "凯越 450 Rally", .kove800X: "凯越 800X", .shouqu: "首驱 480×208", .koveInstrument: "凯越仪表",
-@@ -26,14 +30,21 @@ enum MotorcycleProfile: String, CaseIterable {
+@@ -26,14 +33,23 @@ enum MotorcycleProfile: String, CaseIterable {
              .sundiroNS125LA: "本田 NS125LA 5 寸"]
          return CWL(names[self]!)
      }
 -    var menuTitle: String { self == .shouqu || self == .kove625X ? title : title + CWL("（实验）") }
 +    var menuTitle: String {
-+        if self == .shouqu || self == .kove625X || self == .vogeDS625X || self == .voge250GT || self == .voge250GT24 { return title }
++        if self == .shouqu || self == .kove625X || self == .vogeDS625X || self == .voge250GT || self == .voge250GT24 || self == .vogeSR450X { return title }
 +        return title + CWL("（实验）")
 +    }
      var width: Int {
@@ -324,6 +327,7 @@ index 8629be4..c5983bb 100644
 -        case .kove450Rally: return 1280; case .kove800X: return 600; case .ns150la: return 896; default: return 1280 }
 +        switch self { case .sundiroNS125LA: return 800; case .shouqu: return 960; case .ns150la: return 896
 +        case .vogeDS625X: return 1024; case .voge250GT: return 1024; case .voge250GT24: return 800
++        case .vogeSR450X: return 1024
 +        case .kove625X, .koveInstrument: return 640
 +        case .moriniXCape1200: return 1024; case .kove450Rally: return 1280; case .kove800X: return 600; default: return 1280 }
      }
@@ -332,12 +336,13 @@ index 8629be4..c5983bb 100644
 -        case .kove450Rally: return 640; case .kove800X: return 1024; case .ns150la: return 768; default: return 720 }
 +        switch self { case .sundiroNS125LA: return 480; case .shouqu: return 416; case .ns150la: return 768
 +        case .vogeDS625X: return 608; case .voge250GT: return 608; case .voge250GT24: return 480
++        case .vogeSR450X: return 608
 +        case .kove625X, .koveInstrument: return 480
 +        case .moriniXCape1200: return 464; case .kove450Rally: return 640; case .kove800X: return 1024; default: return 720 }
      }
      var fps: Int { transport == .shouqu ? 5 : (transport == .yunmo || transport == .erya) ? 10 : 30 }
      /// 本田车机固定把自己放在 P2P 网关位。
-@@ -43,6 +54,15 @@ enum MotorcycleProfile: String, CaseIterable {
+@@ -43,6 +59,18 @@ enum MotorcycleProfile: String, CaseIterable {
      }
      var byteCatBLE: Bool { self == .kove450Rally }
      var detail: String {
@@ -347,13 +352,16 @@ index 8629be4..c5983bb 100644
 +        if self == .voge250GT {
 +            return "VOGE 专属会话 · H.264 · 1024×608（实测 2025 款）· 30 FPS · 仪表报 4.19 Mbit/s，建议 2.0 · 热点 VOGE-5G- / 网关 192.168.0.1 或 192.168.13.1 · 实际尺寸与码率以仪表 0x0010 为准"
 +        }
++        if self == .vogeSR450X {
++            return "VOGE 专属会话（沿用 250GT 25/26 款协议）· H.264 · 兜底 1024×608 · 30 FPS · 建议 2.0 Mbit/s · 实际尺寸、码率全部以仪表 0x0010 上报为准，不匹配就按上报值重启编码器"
++        }
 +        if self == .voge250GT24 {
 +            return "VOGE 专属会话（24 款旧通道）· H.264 · 800×480 · 30 FPS · 建议 2.0 Mbit/s · 唤醒后等仪表回连 10711（控制）/10710（数据）· 实际尺寸以仪表 0x0010 为准"
 +        }
          switch transport {
          case .erya: return CWL("Erya · JPEG · 目标 10 FPS · 尺寸由仪表协商")
          case .shouqu: return CWL("480×208 · JPEG · 目标 5 FPS · 仪表逐帧拉取")
-@@ -53,6 +73,15 @@ enum MotorcycleProfile: String, CaseIterable {
+@@ -53,6 +81,18 @@ enum MotorcycleProfile: String, CaseIterable {
      }
      var instructions: String {
          var text = self == .shouqu ? CWL("首驱 480×208 已收到实车投屏成功反馈。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。") : CWL("此车型尚未通过 CarWithin 实车验证。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。")
@@ -363,20 +371,23 @@ index 8629be4..c5983bb 100644
 +        if self == .voge250GT {
 +            text += "\n" + CWL("2024/25 款无极仪表（极享 8.63–8.66 新增适配）：热点名形如 VOGE-5G-XXXX，网段 192.168.0.x，网关 192.168.0.1，扫码 modelid 多为 37604。2025 款实车实测：仪表 0x0010 自报 1024×608、码率 4194304（4.19 Mbit/s），网段也可能是 192.168.13.x，所以默认面板按 1024×608 起，避免首播后再因尺寸不一致重启会话；老款若报 800×480 仍会被 0x0010 纠正。App 会按仪表 0x0010 报上来的宽高和码率重新起编码器，用不到手填。IP 留空时按本机网段 .1 推断，也能认 192.168.0.x。")
 +        }
++        if self == .vogeSR450X {
++            text += "\n" + CWL("SR450X 走的是 SR250GT 2025/26 款那套 PXC 会话（10922/10921/10920），三步照 250GT：① iPhone 先连仪表热点（VOGE-5G-XXXX）；② 仪表停在「手机互联」页；③ 回来启动 CarPlay。面板尺寸没有写死，仪表在 0x0010 里报多少就用多少；30 秒没报就沿用 1024×608 兜底，日志会写明。")
++        }
 +        if self == .voge250GT24 {
 +            text += "\n" + CWL("24 款 SR250GT（7 寸 800×480）：与 25/26 款的区别是唤醒之后仪表走旧 RV 通道 —— 反向连手机的 10711（控制）和 10710（数据），视频帧仍按 4 字节长度前缀推送。App 三个 PXC 口和这两个旧口一起监听，不必先开咕咕行/无极 App。流程：① iPhone 先连仪表热点（VOGE-5G-XXXX）；② 仪表停在「手机互联」页；③ 回来启动 CarPlay。若停在“等工作”且日志里 10711/10710 一直无回连，导出诊断日志反馈。")
 +        }
          if self == .kove625X {
              return CWL("已收到凯越 625X 实车出画反馈。先打开仪表互联页面，让 iPhone 加入仪表 Wi-Fi，再启动 CarPlay。")
          }
-@@ -74,7 +103,32 @@ enum MotorcycleProfile: String, CaseIterable {
+@@ -74,7 +114,38 @@ enum MotorcycleProfile: String, CaseIterable {
          if self == .zontes368G || self == .zontes703RR || self == .kove800X { text += "\n" + CWL("上游仍有部分功能或车型兼容性未确认，车把控制尚未接入。") }
          return text
      }
 +    /// 无极 DS625X（2026 款）：VOGE 专属会话，1024×608 @30 FPS、4 Mbit/s。
 +    /// 无极 250GT（2024/25 款）：同一套 VOGE 会话，800×480 @30 FPS、2.5 Mbit/s（实际以仪表 0x0010 为准）。
 +    /// 无极仪表：面板尺寸由仪表在 0x0010 里报，CarPlay 渲染尺寸要跟着它走。
-+    var voge: Bool { self == .vogeDS625X || self == .voge250GT || self == .voge250GT24 }
++    var voge: Bool { self == .vogeDS625X || self == .voge250GT || self == .voge250GT24 || self == .vogeSR450X }
 +    /// 24 款 SR250GT：旧 RV 通道（10711/10710），800×480。
 +    var vogeLegacyRV: Bool { self == .voge250GT24 }
      var pxcProfile: CfmotoProfile {
@@ -388,6 +399,12 @@ index 8629be4..c5983bb 100644
 +        }
 +        if self == .voge250GT {
 +            var profile = CfmotoProfile(width: width, height: height, fps: 30, bitrate: 2_500_000,
++                                        label: title, discoversEasyConn: true)
++            profile.voge = true
++            return profile
++        }
++        if self == .vogeSR450X {
++            var profile = CfmotoProfile(width: width, height: height, fps: 30, bitrate: 2_000_000,
 +                                        label: title, discoversEasyConn: true)
 +            profile.voge = true
 +            return profile
@@ -441,7 +458,7 @@ index b1934c0..f1e2c43 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..326085f 100644
+index e20cdee..f34d9f5 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -568,24 +585,25 @@ index e20cdee..326085f 100644
      private enum HeadUnitOutput: Int {
          // Persisted in headUnitOutputV2. Append new modes after existing values.
 -        case browser, carLife, airPlay, tailing, ninebot, zeeho, ninebotSeven, ninebot43, zeehoSEPlus, zeehoAE2, cfmoto5, cfmoto62, cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550, kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, zeehoAE4i, koveInstrument, zxmoto25, zxmoto26, ns150la, sundiroNS125LA
-+        case browser, carLife, airPlay, tailing, ninebot, zeeho, ninebotSeven, ninebot43, zeehoSEPlus, zeehoAE2, cfmoto5, cfmoto62, cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550, kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, zeehoAE4i, koveInstrument, vogeDS625X, voge250GT, zxmoto25, zxmoto26, ns150la, sundiroNS125LA, voge250GT24
++        case browser, carLife, airPlay, tailing, ninebot, zeeho, ninebotSeven, ninebot43, zeehoSEPlus, zeehoAE2, cfmoto5, cfmoto62, cfmoto700MT, cfmoto800MT, cfmoto675SRR, benelliTRK, vogeDS800X, zontes368E, zontes368G, zontes703RR, qjSRT550, kove625X, moriniXCape1200, kove450Rally, kove800X, shouqu, zeehoAE4i, koveInstrument, vogeDS625X, voge250GT, zxmoto25, zxmoto26, ns150la, sundiroNS125LA, voge250GT24, vogeSR450X
          // Display order is independent of the persisted raw values above.
 -        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .ns150la, .sundiroNS125LA, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .koveInstrument, .moriniXCape1200, .kove450Rally, .kove800X]
-+        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .ns150la, .sundiroNS125LA, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .vogeDS625X, .voge250GT, .voge250GT24, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .koveInstrument, .moriniXCape1200, .kove450Rally, .kove800X]
++        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .ns150la, .sundiroNS125LA, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .vogeDS625X, .voge250GT, .voge250GT24, .vogeSR450X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .koveInstrument, .moriniXCape1200, .kove450Rally, .kove800X]
          var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
          var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
          var zxmotoPresetAddress: String? {
-@@ -373,6 +457,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -373,6 +457,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              case .cfmoto675SRR: return .cfmoto675SRR
              case .benelliTRK: return .benelliTRK
              case .vogeDS800X: return .vogeDS800X
 +            case .vogeDS625X: return .vogeDS625X
 +            case .voge250GT: return .voge250GT
 +            case .voge250GT24: return .voge250GT24
++            case .vogeSR450X: return .vogeSR450X
              case .zontes368E: return .zontes368E
              case .zontes368G: return .zontes368G
              case .zontes703RR: return .zontes703RR
-@@ -856,6 +943,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -856,6 +944,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              guard let self, self.running, self.outputMode.cfmoto else { return }
              self.updateCfmotoStatus(message)
          }
@@ -598,7 +616,7 @@ index e20cdee..326085f 100644
          receiver.onNinebotState = { [weak self] message in
              guard let self, self.running, self.outputMode.ninebotMode != nil else { return }
              self.updateNinebotStatus(message)
-@@ -1050,7 +1143,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1050,7 +1144,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          if let profile = outputMode.motorcycleProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
@@ -611,7 +629,7 @@ index e20cdee..326085f 100644
          }
          if let cfmoto = cfmotoProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-@@ -1387,8 +1484,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1387,8 +1485,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
              config.zeehoAddress = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
          }
@@ -632,7 +650,7 @@ index e20cdee..326085f 100644
              if profile.transport == .erya {
                  config.eryaVideoPort = UInt16(eryaVideoPortField.text ?? "") ?? 0
                  config.eryaControlPort = UInt16(eryaControlPortField.text ?? "") ?? 0
-@@ -2026,6 +2134,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2026,6 +2135,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          updateAirPlayStatus(CWL("等待启动 CarPlay。"))
          updateCarLifeStatus(CWL("等待启动 CarPlay。"))
          running = false
@@ -640,7 +658,7 @@ index e20cdee..326085f 100644
          sessionHasVehicleButton = false
          screenAdaptation?.cancel(); screenAdaptation = nil
          reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-@@ -2181,6 +2290,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2181,6 +2291,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zeehoAE4iFrameRateControl.isEnabled = value
          zeehoAE4iBitrateControl.isEnabled = value
          zeehoAE4iEncodeProfileControl.isEnabled = value
@@ -648,16 +666,16 @@ index e20cdee..326085f 100644
          cfmotoAddressField.isEnabled = value
          ninebotAddressField.isEnabled = value
          ninebot43AddressField.isEnabled = value
-@@ -2391,7 +2501,7 @@ extension ReceiverViewController {
+@@ -2391,7 +2502,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
 -            (CWL("贝纳利"), [.benelliTRK]), (CWL("无极"), [.vogeDS800X]),
-+            (CWL("贝纳利"), [.benelliTRK]), (CWL("无极"), [.vogeDS625X, .voge250GT, .voge250GT24, .vogeDS800X]),
++            (CWL("贝纳利"), [.benelliTRK]), (CWL("无极"), [.vogeDS625X, .voge250GT, .vogeSR450X, .voge250GT24, .vogeDS800X]),
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2479,6 +2589,10 @@ extension ReceiverViewController {
+@@ -2479,6 +2590,10 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -668,7 +686,7 @@ index e20cdee..326085f 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +2694,13 @@ extension ReceiverViewController {
+@@ -2580,6 +2695,13 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -682,7 +700,7 @@ index e20cdee..326085f 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3047,9 +3168,19 @@ extension ReceiverViewController {
+@@ -3047,9 +3169,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -705,7 +723,7 @@ index e20cdee..326085f 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +3682,11 @@ extension ReceiverViewController {
+@@ -3551,6 +3683,11 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -717,7 +735,7 @@ index e20cdee..326085f 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3922,8 +4058,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4059,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -752,7 +770,7 @@ index e20cdee..326085f 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4289,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4290,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
