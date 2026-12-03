@@ -417,6 +417,160 @@ index 0000000..5bfc6d4
 +}
 +
 +extension PxcConnection: InstrumentVideoSession {}
+diff --git a/App/KeyProbe.swift b/App/KeyProbe.swift
+new file mode 100644
+index 0000000..1509a3b
+--- /dev/null
++++ b/App/KeyProbe.swift
+@@ -0,0 +1,148 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// v18：按键来源探针。只记录、不注入，先搞清楚无极仪表到底把车把按键交到了哪里。
++// 依据 1.0.6 春风版：车把只有 BACK / SET / ▲ / ▼ 四键，SET 与 ▲▼ 长按是「蓝牙媒体键」，
++// iOS 只把它们交给正在播放的 App；所以它的按键根本不走投屏协议，走的是蓝牙 HID + 系统音量。
++// 我们这边注入端早就齐了（CarPlayInfo 触控/旋钮/媒体键/电话键 + NativeReceiver.press），
++// 缺的只是「来源」。这个探针同时盯三条可能的路：
++//   1. 蓝牙 HID 键盘（GCKeyboard）：任何车把键都会被这里逐颗打出来；
++//   2. 系统音量变化（硬件音量键 ▲▼ 的唯一痕迹）；
++//   3. 系统媒体键（MPRemoteCommandCenter，SET 短按的痕迹）。
++// 探针只读，不抢按键、不改音量、不影响投屏。
++
++import Foundation
++import UIKit
++import GameController
++import MediaPlayer
++import AVFoundation
++
++final class KeyProbe {
++    static let shared = KeyProbe()
++
++    private var started = false
++    private var log: (String) -> Void = { _ in }
++    private var observers: [NSObjectProtocol] = []
++    private var volumeTimer: DispatchSourceTimer?
++    private var lastVolume: Float?
++    private var attachedKeyboardName: String?
++    private var lastKeyLog: [String: Date] = [:]
++
++    /// 常见键位到 CarPlay 动作的猜测映射，只用于日志里提示「这一颗大概能干什么」。
++    /// 真实键值以日志里的 usage 为准，确认后再落到正式映射。
++    private static let guesses: [Int: String] = [
++        0x28: "回车 → 选择（select）",
++        0x29: "Esc → 返回（back）",
++        0x4F: "右 → 下一曲（next）",
++        0x50: "左 → 上一曲（previous）",
++        0x51: "下 → 下一项（knobNext）",
++        0x52: "上 → 上一项（knobPrevious）",
++        0x2C: "空格 → 播放/暂停（playPause）",
++        0x03: "电源/唤醒键",
++        0x48: "暂停/播放（媒体键）",
++        0x7F: "静音"
++    ]
++
++    func start(log: @escaping (String) -> Void) {
++        guard !started else { return }
++        started = true
++        self.log = log
++        log("【按键探针】已启动：监听蓝牙 HID 键盘、系统音量、系统媒体键三路（只记录，不抢按键）")
++
++        let center = NotificationCenter.default
++        observers.append(center.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { [weak self] _ in
++            self?.attachKeyboard(reason: "蓝牙键盘接入通知")
++        })
++        observers.append(center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main) { [weak self] _ in
++            self?.log("【按键探针】蓝牙键盘已断开")
++        })
++        attachKeyboard(reason: "启动时检查")
++        startVolumeProbe()
++        startMediaKeyProbe()
++    }
++
++    // MARK: - 蓝牙 HID 键盘
++
++    private func attachKeyboard(reason: String) {
++        guard let keyboard = GCKeyboard.coalesced else {
++            log("【按键探针】当前没有蓝牙 HID 键盘（\(reason)）：车把键没有走蓝牙键盘这条路")
++            return
++        }
++        let name = keyboard.vendorName ?? "未命名键盘"
++        if attachedKeyboardName != name {
++            attachedKeyboardName = name
++            log("【按键探针】蓝牙 HID 键盘已接入：\(name)。车把键若走蓝牙，按一下这里就会有记录")
++        }
++        guard let input = keyboard.keyboardInput else { return }
++        input.keyChangedHandler = { [weak self] _, _, keyCode, pressed in
++            guard let self else { return }
++            let usage = Int(keyCode.rawValue)
++            let name = String(describing: keyCode)
++            let guess = Self.guesses[usage].map { "，猜测：\($0)" } ?? ""
++            // 同一颗键高频重复时压成 1 秒一次，避免连按把日志冲掉。
++            if self.shouldLog("key-\(usage)", interval: 1) {
++                self.log(String(format: "【按键探针】蓝牙按键 usage=0x%02X（%@）%@%@",
++                                UInt32(usage), name, pressed ? "按下" : "抬起", guess))
++            }
++            if pressed { self.noteGesture(usage: usage) }
++        }
++        log("【按键探针】已挂上按键回调，等车把动作")
++    }
++
++    private func noteGesture(usage: Int) {
++        // 记录最近四次按下的键位，方便一眼看出 ▲▼▲▼ 这种组合。
++        recentUsages.append(usage)
++        if recentUsages.count > 8 { recentUsages.removeFirst(recentUsages.count - 8) }
++        log("【按键探针】最近按键序列：\(recentUsages.map { String(format: "0x%02X", UInt32($0)) }.joined(separator: " → "))")
++    }
++
++    private var recentUsages: [Int] = []
++
++    // MARK: - 系统音量（硬件音量键）
++
++    private func startVolumeProbe() {
++        let session = AVAudioSession.sharedInstance()
++        lastVolume = session.outputVolume
++        log(String(format: "【按键探针】起始系统音量 %.2f", session.outputVolume))
++
++        let timer = DispatchSource.makeTimerSource(queue: .main)
++        timer.schedule(deadline: .now() + 0.15, repeating: 0.15)
++        timer.setEventHandler { [weak self] in
++            guard let self else { return }
++            let now = AVAudioSession.sharedInstance().outputVolume
++            let before = self.lastVolume ?? now
++            guard abs(now - before) >= 0.005 else { return }
++            self.lastVolume = now
++            self.log(String(format: "【按键探针】系统音量 %.2f → %.2f：收到硬件音量键（可能就是车把 ▲▼）", before, now))
++        }
++        volumeTimer = timer
++        timer.resume()
++    }
++
++    // MARK: - 系统媒体键
++
++    private func startMediaKeyProbe() {
++        let center = MPRemoteCommandCenter.shared()
++        let keys: [(String, MPRemoteCommand)] = [
++            ("播放/暂停", center.togglePlayPauseCommand), ("播放", center.playCommand),
++            ("暂停", center.pauseCommand), ("上一曲", center.previousTrackCommand),
++            ("下一曲", center.nextTrackCommand), ("快进", center.seekForwardCommand),
++            ("快退", center.seekBackwardCommand)
++        ]
++        for (title, command) in keys {
++            command.isEnabled = true
++            command.addTarget { [weak self] _ in
++                self?.log("【按键探针】收到系统媒体键：\(title)（本机是正在播放的 App 时才会收到）")
++                return .success
++            }
++        }
++        log("【按键探针】已注册媒体键回调（只有在音乐界面由本机接管音频时才会收到）")
++    }
++
++    // MARK: - 日志限流
++
++    private func shouldLog(_ key: String, interval: TimeInterval) -> Bool {
++        let now = Date()
++        if let last = lastKeyLog[key], now.timeIntervalSince(last) < interval { return false }
++        lastKeyLog[key] = now
++        return true
++    }
++}
 diff --git a/App/MotorcycleProfile.swift b/App/MotorcycleProfile.swift
 index 8629be4..a2e213a 100644
 --- a/App/MotorcycleProfile.swift
@@ -639,7 +793,7 @@ index b1934c0..f1e2c43 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..f34d9f5 100644
+index e20cdee..ae4747d 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -784,7 +938,16 @@ index e20cdee..f34d9f5 100644
              case .zontes368E: return .zontes368E
              case .zontes368G: return .zontes368G
              case .zontes703RR: return .zontes703RR
-@@ -856,6 +944,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -513,6 +601,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+         navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
+         navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
+         locationManager.delegate = self
++        // v18：按键来源探针（蓝牙 HID / 系统音量 / 系统媒体键），只记录不注入。
++        KeyProbe.shared.start { [weak self] in self?.log($0) }
+         heading.font = .systemFont(ofSize: 32, weight: .bold)
+         heading.numberOfLines = 0
+ 
+@@ -856,6 +946,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              guard let self, self.running, self.outputMode.cfmoto else { return }
              self.updateCfmotoStatus(message)
          }
@@ -797,7 +960,7 @@ index e20cdee..f34d9f5 100644
          receiver.onNinebotState = { [weak self] message in
              guard let self, self.running, self.outputMode.ninebotMode != nil else { return }
              self.updateNinebotStatus(message)
-@@ -1050,7 +1144,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1050,7 +1146,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          if let profile = outputMode.motorcycleProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
@@ -810,7 +973,7 @@ index e20cdee..f34d9f5 100644
          }
          if let cfmoto = cfmotoProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-@@ -1387,8 +1485,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1387,8 +1487,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
              config.zeehoAddress = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
          }
@@ -831,7 +994,7 @@ index e20cdee..f34d9f5 100644
              if profile.transport == .erya {
                  config.eryaVideoPort = UInt16(eryaVideoPortField.text ?? "") ?? 0
                  config.eryaControlPort = UInt16(eryaControlPortField.text ?? "") ?? 0
-@@ -2026,6 +2135,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2026,6 +2137,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          updateAirPlayStatus(CWL("等待启动 CarPlay。"))
          updateCarLifeStatus(CWL("等待启动 CarPlay。"))
          running = false
@@ -839,7 +1002,7 @@ index e20cdee..f34d9f5 100644
          sessionHasVehicleButton = false
          screenAdaptation?.cancel(); screenAdaptation = nil
          reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-@@ -2181,6 +2291,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2181,6 +2293,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zeehoAE4iFrameRateControl.isEnabled = value
          zeehoAE4iBitrateControl.isEnabled = value
          zeehoAE4iEncodeProfileControl.isEnabled = value
@@ -847,7 +1010,7 @@ index e20cdee..f34d9f5 100644
          cfmotoAddressField.isEnabled = value
          ninebotAddressField.isEnabled = value
          ninebot43AddressField.isEnabled = value
-@@ -2391,7 +2502,7 @@ extension ReceiverViewController {
+@@ -2391,7 +2504,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -856,7 +1019,7 @@ index e20cdee..f34d9f5 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2479,6 +2590,10 @@ extension ReceiverViewController {
+@@ -2479,6 +2592,10 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -867,7 +1030,7 @@ index e20cdee..f34d9f5 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +2695,13 @@ extension ReceiverViewController {
+@@ -2580,6 +2697,13 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -881,7 +1044,7 @@ index e20cdee..f34d9f5 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3047,9 +3169,19 @@ extension ReceiverViewController {
+@@ -3047,9 +3171,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -904,7 +1067,7 @@ index e20cdee..f34d9f5 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +3683,11 @@ extension ReceiverViewController {
+@@ -3551,6 +3685,11 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -916,7 +1079,7 @@ index e20cdee..f34d9f5 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3922,8 +4059,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4061,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -951,7 +1114,7 @@ index e20cdee..f34d9f5 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4290,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4292,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
@@ -1114,10 +1277,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..e38bf9f
+index 0000000..0a00341
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1089 @@
+@@ -0,0 +1,1099 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1568,9 +1731,15 @@ index 0000000..e38bf9f
 +            // 5.9：未识别命令照官方 SDK 的统一回包规则回 cmd+1（body 空）。
 +            // 不回的话仪表把这条当未完成，攒够次数就判定投屏链路死了 —— 实车表现就是两分钟一断。
 +            let shown = noteUnknownCommand(command)
++            let short = request.payload.count > 0 && request.payload.count <= 8
 +            if shown {
 +                log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）hex=%@",
 +                           command, request.payload.count, Self.hexPreview(request.payload)))
++                if short {
++                    // v18：按键包通常只有 1–4 字节，短载荷单独点名，免得被一堆长 JSON 淹没。
++                    log(String(format: "\(dashboard) 【按键探针】疑似按键包 0x%08x 载荷=%@",
++                               command, Self.hexPreview(request.payload)))
++                }
 +            }
 +            try reply(socket, command)
 +            if shown {
@@ -1587,15 +1756,15 @@ index 0000000..e38bf9f
 +        return count <= 3
 +    }
 +
-+    /// 未知命令的十六进制预览：最长 64 字节，够看清命令体是不是 JSON。
++    /// 未知命令的十六进制预览：最长 256 字节（v18 加长，按键/触控包都很短，长包才需要截断）。
 +    private static func hexPreview(_ data: Data) -> String {
 +        guard !data.isEmpty else { return "-" }
-+        let slice = data.prefix(64)
++        let slice = data.prefix(256)
 +        let hex = slice.map { String(format: "%02x", $0) }.joined(separator: " ")
 +        let ascii = slice.map { byte -> Character in
 +            (byte >= 0x20 && byte < 0x7f) ? Character(UnicodeScalar(byte)) : "."
 +        }
-+        return "\(hex)  |\(String(ascii))|\(data.count > 64 ? "…" : "")"
++        return "\(hex)  |\(String(ascii))|\(data.count > 256 ? "…" : "")"
 +    }
 +
 +    private func clientInfo(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
@@ -1990,8 +2159,12 @@ index 0000000..e38bf9f
 +            log("\(dashboard) 媒体通道收到 0x0072（应在 10920），忽略")
 +
 +        default:
-+            log(String(format: "\(dashboard) 媒体通道未命名命令 0x%04x（%d 字节）",
-+                       request.command, request.payload.count))
++            log(String(format: "\(dashboard) 媒体通道未命名命令 0x%04x（%d 字节）hex=%@",
++                       request.command, request.payload.count, Self.hexPreview(request.payload)))
++            if request.payload.count > 0 && request.payload.count <= 8 {
++                log(String(format: "\(dashboard) 【按键探针】媒体通道疑似按键包 0x%04x 载荷=%@",
++                           request.command, Self.hexPreview(request.payload)))
++            }
 +        }
 +    }
 +
@@ -2312,10 +2485,10 @@ index 10b7457..935fb72 100644
 +    }
 +}
 diff --git a/TDSCarKit.xcodeproj/project.pbxproj b/TDSCarKit.xcodeproj/project.pbxproj
-index e8b9ce5..29a2ee7 100644
+index e8b9ce5..dd112af 100644
 --- a/TDSCarKit.xcodeproj/project.pbxproj
 +++ b/TDSCarKit.xcodeproj/project.pbxproj
-@@ -1,333 +1,869 @@
+@@ -1,333 +1,873 @@
  // !$*UTF8*$!
 -{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
 -5AE3FD3B152F054D10D2D79D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ANTBMSClient.swift"; sourceTree = "<group>"; };
@@ -2783,6 +2956,7 @@ index e8b9ce5..29a2ee7 100644
 +		C7BDFD07D58F971294CBEDB9 /* Sources/TDSCarKitCore/BMSExperience.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42F88476143CBFB20B9DD4DF /* Sources/TDSCarKitCore/BMSExperience.swift */; };
 +		CA489F012425FC11B66E8129 /* Sources/TDSCarKitCore/BMSFieldCapabilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = 623E748ACDB32B46F1EF2D64 /* Sources/TDSCarKitCore/BMSFieldCapabilities.swift */; };
 +		CA610B987E15A19399379396 /* App/MotorcycleProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 364FE2A30DCCDEAF6DAE1687 /* App/MotorcycleProfile.swift */; };
++		AA11BB22CC33DD44EE55FF67 /* App/KeyProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE55FF66 /* App/KeyProbe.swift */; };
 +		CCD50B59430F3ED40C0C53B1 /* App/ZxMotoSocketError.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED168F9C2FC66F4BD2ED9CB5 /* App/ZxMotoSocketError.swift */; };
 +		CD4250E1A7179BD83AB266F0 /* App/NinebotVehicleConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC19CAD520E08B9025FBBEF /* App/NinebotVehicleConnection.swift */; };
 +		CF4760C211203FF788F9CDBE /* App/ANTBMS-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 13A9B1D07347DFB43BF7AF76 /* App/ANTBMS-LICENSE.txt */; };
@@ -2858,6 +3032,7 @@ index e8b9ce5..29a2ee7 100644
 +		35A0CC3E8F23C3EB816A0AB0 /* Sources/TDSCarKitCore/ANTBMSSessionStatistics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/TDSCarKitCore/ANTBMSSessionStatistics.swift; sourceTree = "<group>"; };
 +		35AC37C3A96D5BCA42D4ABC8 /* App/BMSAccessStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/BMSAccessStore.swift; sourceTree = "<group>"; };
 +		364FE2A30DCCDEAF6DAE1687 /* App/MotorcycleProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/MotorcycleProfile.swift; sourceTree = "<group>"; };
++		AA11BB22CC33DD44EE55FF66 /* App/KeyProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/KeyProbe.swift; sourceTree = "<group>"; };
 +		3685E330EC5277A9DD5661C6 /* App/Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App/Assets.xcassets; sourceTree = "<group>"; };
 +		38A007151ABE87CC01A5B6E9 /* TDSCarKit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = TDSCarKit.app; sourceTree = BUILT_PRODUCTS_DIR; };
 +		38D49F0CC1029D4F9F7F4714 /* App/AccessoryIdentityStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AccessoryIdentityStore.swift; sourceTree = "<group>"; };
@@ -3035,6 +3210,7 @@ index e8b9ce5..29a2ee7 100644
 +				07F56AF5C64640432F486F25 /* App/MediaSockets.swift */,
 +				3BD1454AEC0C62BC619F529A /* App/MotorcycleOutput.swift */,
 +				364FE2A30DCCDEAF6DAE1687 /* App/MotorcycleProfile.swift */,
++				AA11BB22CC33DD44EE55FF66 /* App/KeyProbe.swift */,
 +				20D1B2651E00E520C5660692 /* App/NativeReceiver.swift */,
 +				6AF3F2E542AC14DF20A41F8A /* App/NinebotH264Encoder.swift */,
 +				C53F2C997F39A9F76F0FDF26 /* App/NinebotKCPVideo.swift */,
@@ -3243,6 +3419,7 @@ index e8b9ce5..29a2ee7 100644
 +			isa = PBXSourcesBuildPhase;
 +			buildActionMask = 2147483647;
 +			files = (
++				AA11BB22CC33DD44EE55FF67 /* App/KeyProbe.swift in Sources */,
 +				958FF5BA17BA9021F5076BFC /* App/ANTBMSClient.swift in Sources */,
 +				265C2C116740E45DFC9D9495 /* App/ANTBMSController.swift in Sources */,
 +				EC5EA7011BEF58B18D6A1BA1 /* App/AccessoryIdentityStore.swift in Sources */,
