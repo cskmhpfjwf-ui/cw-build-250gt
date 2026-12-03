@@ -109,5 +109,20 @@ workflows:
           unzip -l CarWithin-VOGE-unsigned.ipa | grep -E "certificate.p7b|leaf.cer|private.x963"
           ls -lh CarWithin-VOGE-unsigned.ipa
 
+      - name: 回传产物到 dist 分支（云端取包用，失败不阻断）
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR"
+          cp CarWithin-VOGE-unsigned.ipa /tmp/ipa-out.ipa
+          git config user.email ci@codemagic.local
+          git config user.name codemagic
+          git checkout -q -B dist 2>/dev/null || git checkout -q -b dist
+          mkdir -p dist
+          cp /tmp/ipa-out.ipa dist/CarWithin-VOGE-unsigned.ipa
+          shasum -a 256 dist/CarWithin-VOGE-unsigned.ipa > dist/CarWithin-VOGE-unsigned.ipa.sha256
+          git add -f dist
+          git commit -q -m "ci: 未签名 IPA $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "无变化"
+          git push -f origin dist && echo "DIST_PUSH_OK" || echo "DIST_PUSH_FAILED（无写权限，产物仍在 Codemagic）"
+
     artifacts:
       - CarWithin-VOGE-unsigned.ipa

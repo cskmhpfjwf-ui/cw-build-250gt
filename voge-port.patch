@@ -915,10 +915,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..3f76265
+index 0000000..6102954
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,883 @@
+@@ -0,0 +1,898 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1282,7 +1282,7 @@ index 0000000..3f76265
 +            log("\(dashboard) 仪表打开 RV 通道")
 +
 +        case Command.queryTime:
-+            try sendTime(socket, request)
++            try sendTime(socket, command: request.command)
 +
 +        case Command.checkSN:
 +            try checkSerialNumber(socket, request)
@@ -1390,7 +1390,7 @@ index 0000000..3f76265
 +        log("\(dashboard) → SN 校验通过并跳到投屏页")
 +    }
 +
-+    private func sendTime(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
++    private func sendTime(_ socket: TailingSocket, command: UInt32, proactive: Bool = false) throws {
 +        let now = Date()
 +        let utcMilliseconds = Int64(now.timeIntervalSince1970 * 1000)
 +        // 仪表在车机页显示的时间取的是这两个字段里的一个，早年这里一个填了本地口径、一个填 UTC，
@@ -1408,8 +1408,10 @@ index 0000000..3f76265
 +            "currentTimeZone": "Asia/Shanghai",
 +            "dateTime": formatter.string(from: now)
 +        ]
-+        try reply(socket, request.command, payload: try TailingProtocol.json(payload))
-+        log("\(dashboard) 对时下发 time=\(localMilliseconds) currentTime=\(localMilliseconds) dateTime=\(formatter.string(from: now))")
++        try reply(socket, command, payload: try TailingProtocol.json(payload))
++        // v10：24 款（2024 款 250GT）整场会话从不发 0x10450，只在投屏时看到手机画面里的时间，
++        // 一退出投屏就露出仪表自己没校准过的 RTC。所以不再等仪表来问，主动推一次。
++        log("\(dashboard) \(proactive ? "主动对时" : "对时")下发 time=\(localMilliseconds) dateTime=\(formatter.string(from: now))")
 +    }
 +
 +    /// 东八区偏移（毫秒）。仪表要的是"本地时间毫秒"，不是 UTC。
@@ -1443,10 +1445,13 @@ index 0000000..3f76265
 +    private func startDisplayConfiguration(on socket: TailingSocket) {
 +        let timer = DispatchSource.makeTimerSource(queue: scheduler)
 +        timer.schedule(deadline: .now(), repeating: 3)
++        var ticks = 0
 +        timer.setEventHandler { [weak self] in
 +            guard let self else { return }
++            ticks += 1
 +            self.condition.lock()
 +            let active = !self.closed
++            let configured = self.configured
 +            let size = self.configured ? self.negotiated : self.defaultSize
 +            let changed = self.announcedDisplaySize.width != size.width
 +                || self.announcedDisplaySize.height != size.height
@@ -1466,6 +1471,16 @@ index 0000000..3f76265
 +                if changed { self.log("\(self.dashboard) 画布参数切换为 \(size.width)×\(size.height)") }
 +            } catch {
 +                self.fail(error)
++                return
++            }
++            // v10：主动对时。24 款仪表整场会话不发 0x10450，被动等就永远对不上表。
++            // 首帧后立刻推一次，之后每 200 次（10 分钟）补一次，文件量极小、仪表忽略也无害。
++            if ticks == 1 || ticks % 200 == 0 {
++                try? self.sendTime(socket, command: 0x10450, proactive: true)
++            }
++            // 30 秒还没收到仪表上报的尺寸（0x0010），明确写进日志，方便判断是不是面板档选错。
++            if ticks == 10 && !configured {
++                self.log("\(self.dashboard) 仪表 30 秒未上报尺寸（0x0010），继续用兜底 \(size.width)×\(size.height)；画面若拉伸或留边，换一个车型档再试")
 +            }
 +        }
 +        condition.lock()
