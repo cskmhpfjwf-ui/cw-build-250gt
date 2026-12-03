@@ -915,10 +915,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..41cdfd2
+index 0000000..3f76265
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,879 @@
+@@ -0,0 +1,883 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1252,8 +1252,12 @@ index 0000000..41cdfd2
 +        let command = request.command
 +
 +        // 仪表侧 ACK 是奇数；错误码族 0x8xxxxxxx 一律不回。回错等于协议错。
-+        if command & 1 == 1 || command & 0x8000_0000 != 0 {
-+            log(String(format: "\(dashboard) 忽略 ACK/错误码 0x%08x", command))
++        if command & 0x8000_0000 != 0 {
++            log(String(format: "\(dashboard) 仪表返回错误码 0x%08x，不回包", command))
++            return
++        }
++        if command & 1 == 1 {
++            log(String(format: "\(dashboard) 仪表确认 0x%08x（cmd+1 回执，无需响应）", command))
 +            return
 +        }
 +
