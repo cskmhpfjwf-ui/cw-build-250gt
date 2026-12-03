@@ -933,10 +933,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..6102954
+index 0000000..527024a
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,898 @@
+@@ -0,0 +1,924 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1031,6 +1031,8 @@ index 0000000..6102954
 +    private var failure: Error?
 +    private var identity: TailingIdentity?
 +    private var video: TailingSocket?
++    /// v12：控制面 10922 的 socket。主动对时要往这条连接上写 0x10451，不能等仪表来问。
++    private var controlSocket: TailingSocket?
 +    /// 老 RV 通道（24 款 250GT）：10710 数据口连进来后，帧从这里写出去。
 +    private var rvData: TailingSocket?
 +    private var configured = false
@@ -1209,6 +1211,9 @@ index 0000000..6102954
 +                    condition.unlock()
 +                    if duplicate { release(socket); continue }
 +                }
++                if port == Port.control {
++                    condition.lock(); controlSocket = socket; condition.unlock()
++                }
 +                DispatchQueue.global(qos: .userInitiated).async { [self] in
 +                    do {
 +                        if port == Port.control { try controlLoop(socket) }
@@ -1242,7 +1247,10 @@ index 0000000..6102954
 +
 +    private func release(_ socket: TailingSocket) {
 +        socket.close()
-+        condition.lock(); resources.removeAll { $0 === socket }; condition.unlock()
++        condition.lock()
++        resources.removeAll { $0 === socket }
++        if controlSocket === socket { controlSocket = nil }
++        condition.unlock()
 +    }
 +
 +    private func tracked(_ socket: TailingSocket) throws -> TailingSocket {
@@ -1411,25 +1419,37 @@ index 0000000..6102954
 +    private func sendTime(_ socket: TailingSocket, command: UInt32, proactive: Bool = false) throws {
 +        let now = Date()
 +        let utcMilliseconds = Int64(now.timeIntervalSince1970 * 1000)
-+        // 仪表在车机页显示的时间取的是这两个字段里的一个，早年这里一个填了本地口径、一个填 UTC，
-+        // 相差 8 小时，实车就是"时间差 8 小时"。现在两个字段统一填东八区本地毫秒，
-+        // UTC 单独放 utcTime 备用；仍不准则看日志里下发值再调。
++        // v12：字段口径照官方 CarWith 反编译（net.easyconn.carman ECP_C2P_QUERY_TIME.process()）：
++        //   time        = 原始 epoch 毫秒（UTC）
++        //   currentTime = epoch + 东八区偏移
++        //   dateTime    = "dd:MM:yyyy HH:mm:ss:SSS"（冒号分隔，官方真正写进仪表的就是这个格式）
++        // v10 把 time 和 currentTime 都填成了本地毫秒（多 8 小时），仪表按 epoch 再转一次本地就偏，
++        // 这就是"对完表时间还是不对"。这里两个字段各归各位，并把整串 JSON 打进日志便于比对。
 +        let localMilliseconds = utcMilliseconds + Self.timeZoneOffsetMs
 +        let formatter = DateFormatter()
 +        formatter.locale = Locale(identifier: "en_US_POSIX")
 +        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
-+        formatter.dateFormat = "dd.MM.yyyy HH:mm:ss:SSS"
++        formatter.dateFormat = "dd:MM:yyyy HH:mm:ss:SSS"
 +        let payload: [String: Any] = [
-+            "time": localMilliseconds,
++            "time": utcMilliseconds,
 +            "currentTime": localMilliseconds,
-+            "utcTime": utcMilliseconds,
 +            "currentTimeZone": "Asia/Shanghai",
 +            "dateTime": formatter.string(from: now)
 +        ]
-+        try reply(socket, command, payload: try TailingProtocol.json(payload))
-+        // v10：24 款（2024 款 250GT）整场会话从不发 0x10450，只在投屏时看到手机画面里的时间，
-+        // 一退出投屏就露出仪表自己没校准过的 RTC。所以不再等仪表来问，主动推一次。
-+        log("\(dashboard) \(proactive ? "主动对时" : "对时")下发 time=\(localMilliseconds) dateTime=\(formatter.string(from: now))")
++        let json = try TailingProtocol.json(payload)
++        try reply(socket, command, payload: json)
++        log("\(dashboard) \(proactive ? "主动对时" : "对时")下发 0x\(String(format: "%08x", command &+ 1)) \(String(data: json, encoding: .utf8) ?? "")")
++    }
++
++    /// v12：主动把时间推给仪表（不等它发 0x10450）。开流成功、退出投屏前各补一次。
++    private func pushTimeNow(_ label: String) {
++        guard let socket = controlSocket else { return }
++        do {
++            try sendTime(socket, command: Command.queryTime, proactive: true)
++            log("\(dashboard) \(label)：已主动下发对时")
++        } catch {
++            log("\(dashboard) \(label)：主动对时下发失败 \(error.localizedDescription)")
++        }
 +    }
 +
 +    /// 东八区偏移（毫秒）。仪表要的是"本地时间毫秒"，不是 UTC。
@@ -1491,10 +1511,10 @@ index 0000000..6102954
 +                self.fail(error)
 +                return
 +            }
-+            // v10：主动对时。24 款仪表整场会话不发 0x10450，被动等就永远对不上表。
-+            // 首帧后立刻推一次，之后每 200 次（10 分钟）补一次，文件量极小、仪表忽略也无害。
++            // v12：主动对时。24 款仪表整场会话不发 0x10450，被动等就永远对不上表。
++            // 连上立刻推一次，之后每 200 次（10 分钟）补一次；开流成功和退出投屏前还会各补一次。
 +            if ticks == 1 || ticks % 200 == 0 {
-+                try? self.sendTime(socket, command: 0x10450, proactive: true)
++                try? self.sendTime(socket, command: Command.queryTime, proactive: true)
 +            }
 +            // 30 秒还没收到仪表上报的尺寸（0x0010），明确写进日志，方便判断是不是面板档选错。
 +            if ticks == 10 && !configured {
@@ -1616,6 +1636,8 @@ index 0000000..6102954
 +            condition.unlock()
 +            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
 +            log("\(dashboard) 仪表要求开流，已回 0x0071，等待 10920 逐帧拉取")
++            // v12：画面真正开流 = 会话已就绪，这时补一次对时最稳（连上瞬间有的固件还没开在车机页）。
++            pushTimeNow("开流后")
 +
 +        case Command.dataNext:
 +            // 10920 才是拉帧通道，这里收到按协议忽略。
@@ -1686,6 +1708,7 @@ index 0000000..6102954
 +            condition.unlock()
 +            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
 +            log("\(dashboard) [10711] 仪表要求开流，已回 0x0071，等 10710 逐帧拉取")
++            pushTimeNow("开流后")
 +
 +        case RvCommand.screenEvent:
 +            break
@@ -1831,6 +1854,9 @@ index 0000000..6102954
 +        lastPayload = nil
 +        condition.broadcast()
 +        condition.unlock()
++        // v12：退出投屏前的最后一次对时。用户痛点是"投屏一退，仪表时间就乱"，
++        // 就在断开前用还活着的 10922 再写一次，让仪表 RTC 落在正确时间上。
++        pushTimeNow("退出投屏前")
 +        activeTimers.forEach { $0.setEventHandler {}; $0.cancel() }
 +        sockets.forEach { $0.close() }
 +    }
