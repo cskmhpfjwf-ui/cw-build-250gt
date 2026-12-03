@@ -1037,10 +1037,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..06fc5dc
+index 0000000..2d4cc3e
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1068 @@
+@@ -0,0 +1,1147 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1172,6 +1172,9 @@ index 0000000..06fc5dc
 +    /// v15：心跳定时器只能有一个。控制口重连会再走一次 0x10010，
 +    /// 以前会再起一份心跳，两份都跑看门狗，32 秒判死被缩成 16 秒，实车就是"突然断一下"。
 +    private var heartbeatStarted = false
++    /// v16：首帧看门狗。开流后 6 秒还没有一帧送出去，说明仪表在等、编码器没出画，
++    /// 这时只管反复要关键帧并重发画布参数；不做拆会话（拆会话代价是几秒黑屏）。
++    private var firstFrameWatchdogStarted = false
 +    /// v15：故障告警限流（同一个故障 10 秒内只喊一次，避免刷屏）。
 +    private var alertTimes: [String: Double] = [:]
 +    private let scheduler = DispatchQueue(label: "CarWithin.voge.scheduler")
@@ -1342,7 +1345,17 @@ index 0000000..06fc5dc
 +                    }
 +                }
 +                if port == Port.control {
-+                    condition.lock(); controlSocket = socket; condition.unlock()
++                    condition.lock()
++                    let previous = controlSocket
++                    controlSocket = socket
++                    condition.broadcast()
++                    condition.unlock()
++                    if let previous, previous !== socket {
++                        // 实测日志里出现过两次「★ 仪表回连 TCP10922」：仪表重连控制口后旧连接还挂着，
++                        // 两条 controlLoop 并行收命令、各自回 ACK，仪表会看到重复应答，日志里也会打两次断开。
++                        alert("control-takeover", "控制通道 10922 被仪表重新建立：旧控制连接已关闭并改由新连接接管，避免重复回包")
++                        release(previous)
++                    }
 +                }
 +                DispatchQueue.global(qos: .userInitiated).async { [self] in
 +                    do {
@@ -1754,6 +1767,64 @@ index 0000000..06fc5dc
 +        log("\(dashboard) 每 3 秒下发一次画面参数（起始 \(defaultSize.width)×\(defaultSize.height)，仪表报尺寸后改用协商值）")
 +    }
 +
++    /// 首帧看门狗：开流后 6 秒没送出第一帧，就每 2 秒申请关键帧并重发画布参数，最多 3 轮。
++    /// 依据 1.0.9 的做法（「等待首帧：视频 TCP 已读 N 字节，第 N 次关键帧请求」）：
++    /// 出不来画面时最有效的手段是重新要 IDR + 让仪表重认画布，而不是拆掉整条会话。
++    private func startFirstFrameWatchdog() {
++        condition.lock()
++        if firstFrameWatchdogStarted || closed { condition.unlock(); return }
++        firstFrameWatchdogStarted = true
++        condition.unlock()
++        let timer = DispatchSource.makeTimerSource(queue: scheduler)
++        timer.schedule(deadline: .now() + 6, repeating: 2)
++        var rounds = 0
++        timer.setEventHandler { [weak self] in
++            guard let self else { return }
++            self.condition.lock()
++            let done = self.closed || self.framesSent > 0
++            let sent = self.framesSent
++            self.condition.unlock()
++            if done {
++                timer.setEventHandler {}
++                timer.cancel()
++                if sent > 0 { self.log("\(self.dashboard) 首帧已送出（\(sent) 帧），首帧看门狗退出") }
++                return
++            }
++            rounds += 1
++            if rounds > 3 {
++                timer.setEventHandler {}
++                timer.cancel()
++                self.alert("first-frame", "开流 12 秒仍未送出第一帧：仪表在等画面但编码端没出画，已停止重试关键帧；请检查仪表是否停在投屏页、CarPlay 是否已连上")
++                return
++            }
++            self.alert("first-frame-retry", "开流 6 秒仍未送出第一帧：第 \(rounds) 次申请关键帧并重发画布参数（不拆会话）")
++            self.onNeedKeyframe?()
++            self.refreshDisplayConfiguration()
++        }
++        condition.lock()
++        if closed { condition.unlock(); timer.cancel(); timer.resume(); return }
++        timers.append(timer)
++        condition.unlock()
++        timer.resume()
++    }
++
++    /// 立即重发一次画布参数（0x20020），不等 3 秒定时器。首帧卡住或仪表停拉帧时用来把仪表"叫醒"。
++    private func refreshDisplayConfiguration() {
++        condition.lock()
++        let socket = controlSocket
++        let size = configured ? negotiated : defaultSize
++        condition.unlock()
++        guard let socket, let payload = try? TailingProtocol.json([
++            "displayRotation": Identity.displayRotation,
++            "width": size.width,
++            "height": size.height,
++            "enableAccessibility": false,
++            "enableAOAHid": false,
++            "mode": 1
++        ]) else { return }
++        try? socket.write(TailingProtocol.control(0x20020, payload: payload))
++    }
++
 +    private func startHeartbeat(on socket: TailingSocket) {
 +        condition.lock()
 +        if heartbeatStarted || closed {
@@ -1783,6 +1854,12 @@ index 0000000..06fc5dc
 +            let nudge = stalled == 10
 +            let giveUp = stalled >= 22
 +            self.condition.unlock()
++            if stalled == 4 {
++                // v16：8 秒没新拉帧就先要关键帧（1.0.9 里「等待仪表逐帧请求」同思路），
++                // 不等 20 秒，画面定格的恢复时间缩短一半以上。
++                self.onNeedKeyframe?()
++                self.alert("stall-early", "仪表已 8 秒没有新拉帧：已提前申请关键帧尝试恢复画面（不重连）")
++            }
 +            if stalled == 6 {
 +                self.alert("stall", "仪表已 12 秒没有拉帧：画面可能已定格，先继续观察，不拆会话")
 +            }
@@ -1883,6 +1960,7 @@ index 0000000..06fc5dc
 +            condition.unlock()
 +            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
 +            log("\(dashboard) 仪表要求开流，已回 0x0071，等待 10920 逐帧拉取")
++            startFirstFrameWatchdog()
 +            // v13：开流 = 会话已就绪，这里只是开观察窗，不直接写仪表时间。
 +            startTimeSyncWindow("画面开流后")
 +
@@ -1955,6 +2033,7 @@ index 0000000..06fc5dc
 +            condition.unlock()
 +            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
 +            log("\(dashboard) [10711] 仪表要求开流，已回 0x0071，等 10710 逐帧拉取")
++            startFirstFrameWatchdog()
 +            startTimeSyncWindow("RV 通道开流后")
 +            // v14：24 款（旧 RV 通道）出画面后再补一次对时；其它车型不受影响。
 +            if legacyRV { scheduleLegacySecondTimeSync() }
