@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..8161aaf 100644
+index c8fcf80..96ddbea 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -41,7 +41,7 @@ index c8fcf80..8161aaf 100644
          session = next
          next.start()
      }
-@@ -81,6 +90,10 @@ final class CfmotoOutput {
+@@ -81,6 +90,12 @@ final class CfmotoOutput {
          let onLog: (String) -> Void
          let requestKeyframe: () -> Void
          let onGiveUp: (() -> Void)?
@@ -49,10 +49,12 @@ index c8fcf80..8161aaf 100644
 +        let onNegotiatedSize: ((Int, Int) -> Void)?
 +        /// 无极码率上限（bit/s），0 = 不限制。仪表 0x0010 报的目标码率高于上限时按上限编码。
 +        let bitrateCap: Int
++        /// v17：稳定优先时的降档计数。
++        private var bitrateDowngrades = 0
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -100,7 +113,7 @@ final class CfmotoOutput {
+@@ -100,7 +115,7 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -61,7 +63,7 @@ index c8fcf80..8161aaf 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -108,35 +121,38 @@ final class CfmotoOutput {
+@@ -108,35 +123,38 @@ final class CfmotoOutput {
          private var parameters = VideoParameterSets(codec: .h264)
          private var waitingForIDR = true
          private var latest: CVPixelBuffer?
@@ -105,7 +107,7 @@ index c8fcf80..8161aaf 100644
                  let identityProvider: () throws -> TailingIdentity =
                      profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load
                  while active {
-@@ -151,28 +167,58 @@ final class CfmotoOutput {
+@@ -151,28 +169,62 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -133,6 +135,10 @@ index c8fcf80..8161aaf 100644
 +                            self.onNegotiatedSize?(width, height)
 +                        }
 +                        voge.onNeedKeyframe = { [weak self] in self?.requestKeyframe() }
++                        voge.onStreamStalled = { [weak self] in
++                            guard let self else { return }
++                            self.queue.async { self.downgradeBitrateForStability() }
++                        }
 +                    }
                      do {
                          try conn.start()
@@ -171,7 +177,7 @@ index c8fcf80..8161aaf 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +266,7 @@ final class CfmotoOutput {
+@@ -220,7 +272,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -180,7 +186,7 @@ index c8fcf80..8161aaf 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -232,6 +278,18 @@ final class CfmotoOutput {
+@@ -232,6 +284,18 @@ final class CfmotoOutput {
                              let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
                              retryAttempt += 1
                              onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
@@ -199,7 +205,7 @@ index c8fcf80..8161aaf 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -255,8 +313,8 @@ final class CfmotoOutput {
+@@ -255,8 +319,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -210,7 +216,7 @@ index c8fcf80..8161aaf 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +324,14 @@ final class CfmotoOutput {
+@@ -266,14 +330,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -227,7 +233,7 @@ index c8fcf80..8161aaf 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +349,7 @@ final class CfmotoOutput {
+@@ -291,7 +355,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -236,10 +242,24 @@ index c8fcf80..8161aaf 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +358,23 @@ final class CfmotoOutput {
+@@ -300,6 +364,37 @@ final class CfmotoOutput {
              current?.close()
          }
  
++        /// v17：仪表停拉帧时降一档码率。1.0.9 的做法是"先把画面救回来"，不在清晰度上硬顶。
++        /// 每次降 25%，最低 1.2 Mbit/s，最多降 2 次；本会话不再升回，避免来回抖。
++        private func downgradeBitrateForStability() {
++            guard bitrateDowngrades < 2 else { return }
++            let floor = 1_200_000
++            guard effectiveBitrate > floor else { return }
++            bitrateDowngrades += 1
++            effectiveBitrate = max(floor, effectiveBitrate * 3 / 4)
++            encoder?.invalidate()
++            encoder = nil
++            lastKeyframe = -.infinity
++            onLog("【故障告警】\(profile.label)仪表停拉帧，码率降到 \(effectiveBitrate / 1_000_000) Mbit/s（第 \(bitrateDowngrades) 次，稳定优先）")
++        }
++
 +        /// v15：仪表改报面板尺寸时，编码器必须立刻按新尺寸重建。
 +        /// 老逻辑只在 start() 时读一次 mediaSize，仪表中途改尺寸后仍按旧尺寸编码，
 +        /// 仪表按新画布解码 → 整片花屏 / 画面被拉伸。
@@ -260,7 +280,17 @@ index c8fcf80..8161aaf 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -411,6 +486,17 @@ final class CfmotoOutput {
+@@ -380,7 +475,8 @@ final class CfmotoOutput {
+                         guard now - lastCodecFailure >= 0.5 else { return nil }
+                         let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
+                         encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
+-                                                  fps: effectiveFps, bitrate: effectiveBitrate, profileLevel: level) { [weak self] result in
++                                                  fps: effectiveFps, bitrate: effectiveBitrate, profileLevel: level,
++                                                  keyFrameIntervalSeconds: profile.voge ? 2 : 1) { [weak self] result in
+                             guard let self else { return }
+                             self.lock.withLock { self.encoded = result }
+                         }
+@@ -411,6 +507,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -278,7 +308,7 @@ index c8fcf80..8161aaf 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +515,43 @@ final class CfmotoOutput {
+@@ -429,20 +536,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -548,6 +578,53 @@ index 84bdea4..f282cfd 100644
                  } else {
                      let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                      self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
+diff --git a/App/NinebotH264Encoder.swift b/App/NinebotH264Encoder.swift
+index 9d03ac3..8f34c01 100644
+--- a/App/NinebotH264Encoder.swift
++++ b/App/NinebotH264Encoder.swift
+@@ -108,6 +108,7 @@ final class H264Encoder {
+ 
+     init(width: Int, height: Int, fps: Int, bitrate: Int, prioritizeQuality: Bool = false,
+          profileLevel: CFString = kVTProfileLevel_H264_Baseline_AutoLevel,
++         keyFrameIntervalSeconds: Int = 1,
+          output: @escaping (Result<H264EncodedFrame, Error>) -> Void) throws {
+         self.fps = fps
+         self.prioritizeQuality = prioritizeQuality
+@@ -142,7 +143,8 @@ final class H264Encoder {
+         guard status == noErr, let created else { throw H264EncoderError.create(status) }
+         session = created
+         do {
+-            try configure(created, bitrate: bitrate, profileLevel: profileLevel)
++            try configure(created, bitrate: bitrate, profileLevel: profileLevel,
++                          keyFrameIntervalSeconds: keyFrameIntervalSeconds)
+         } catch {
+             VTCompressionSessionInvalidate(created)
+             session = nil
+@@ -150,17 +152,19 @@ final class H264Encoder {
+         }
+     }
+ 
+-    private func configure(_ created: VTCompressionSession, bitrate: Int, profileLevel: CFString) throws {
++    private func configure(_ created: VTCompressionSession, bitrate: Int, profileLevel: CFString,
++                           keyFrameIntervalSeconds: Int) throws {
+         do {
+             try set(kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+             try set(kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+             try set(kVTCompressionPropertyKey_ProfileLevel, value: profileLevel)
+             try set(kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
+             try set(kVTCompressionPropertyKey_ExpectedFrameRate, value: fps as CFNumber)
+-            // 关键帧节奏由 MirrorSession 每 0.5 秒强制请求（与官方 iOS 抓包、Android 版一致）；
+-            // 这里的 1 秒只是兜底，避免两套计时错开导致每秒 3–4 个关键帧
+-            try set(kVTCompressionPropertyKey_MaxKeyFrameInterval, value: fps as CFNumber)
+-            try set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: 1 as CFNumber)
++            // 兜底关键帧节奏。v17：仪表投屏按 2 秒一个 IDR，避免每秒一个关键帧把码率顶出尖峰
++            // （2 Mbit/s 的链路上，1 秒一个 IDR 会让画面周期性卡一下）。
++            let intervalFrames = max(1, fps * max(1, keyFrameIntervalSeconds))
++            try set(kVTCompressionPropertyKey_MaxKeyFrameInterval, value: intervalFrames as CFNumber)
++            try set(kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, value: max(1, keyFrameIntervalSeconds) as CFNumber)
+             // 硬上限等于平均码率时，每秒一次的关键帧会把预算吃光，紧随其后的帧被丢弃，
+             // 表现为每秒卡顿一下。留 1.5 倍余量吸收关键帧峰值。
+             let byteLimit = max(1, bitrate * 3 / 2 / 8)
 diff --git a/App/ReceiverConfiguration.swift b/App/ReceiverConfiguration.swift
 index b1934c0..f1e2c43 100644
 --- a/App/ReceiverConfiguration.swift
@@ -1037,10 +1114,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..2d4cc3e
+index 0000000..e38bf9f
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1147 @@
+@@ -0,0 +1,1089 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1130,6 +1207,8 @@ index 0000000..2d4cc3e
 +    /// v15：仪表重新建立画面通道后，旧连接里缓存的 SPS/PPS 已经对不上了，
 +    /// 必须让上层重新要一个关键帧，否则仪表解不出参考帧，整屏花屏。
 +    var onNeedKeyframe: (() -> Void)?
++    /// v17：仪表连续停拉帧时回调上层，让编码端主动降一档码率（稳定优先于清晰度）。
++    var onStreamStalled: (() -> Void)?
 +
 +    private let condition = NSCondition()
 +    private var resources: [TailingSocket] = []
@@ -1147,7 +1226,6 @@ index 0000000..2d4cc3e
 +    /// v13：对时改成“先观察、后补发”。判断依据从型号/HUID 文本换成运行时行为，
 +    /// 避免同一台车有时被当成新款、有时被当成老款，导致仪表时间时而改动、时而不动。
 +    private var receivedTimeRequest = false
-+    private var proactiveTimeSent = false
 +    private var timeSyncWindowStarted = false
 +    private static let timeSyncWindowSeconds: Double = 4
 +    private var frameRequested = false
@@ -1603,73 +1681,26 @@ index 0000000..2d4cc3e
 +        log("\(dashboard) \(proactive ? "主动对时" : "对时")下发 0x\(String(format: "%08x", command &+ 1)) \(String(data: json, encoding: .utf8) ?? "")")
 +    }
 +
-+    /// v14：24 款专用 —— 画面真正推上仪表后再补一次对时，直接用手机当前时间覆盖仪表时间。
-+    /// 只挂在旧 RV 通道（24 款 SR250GT）；25/26 款与 SR450X 不走这里，避免把已经对好的表改坏。
-+    private var legacySecondTimeSyncStarted = false
-+
-+    private func scheduleLegacySecondTimeSync(attempt: Int = 0) {
-+        condition.lock()
-+        if closed || !mediaStarted { condition.unlock(); return }
-+        if attempt == 0 {
-+            if legacySecondTimeSyncStarted { condition.unlock(); return }
-+            legacySecondTimeSyncStarted = true
-+        }
-+        condition.unlock()
-+
-+        let timer = DispatchSource.makeTimerSource(queue: scheduler)
-+        timer.schedule(deadline: .now() + (attempt == 0 ? 2 : 1.5))
-+        timer.setEventHandler { [weak self] in
-+            guard let self else { return }
-+            self.condition.lock()
-+            let active = !self.closed && self.mediaStarted
-+            let sent = self.framesSent
-+            self.condition.unlock()
-+            guard active else { return }
-+            if sent > 0 {
-+                self.pushTimeNow("投屏画面已出（24 款补发对时）")
-+                self.log("\(self.dashboard) 对时：24 款画面已出（第 \(sent) 帧），已按手机时间再下发一次")
-+            } else if attempt < 2 {
-+                self.scheduleLegacySecondTimeSync(attempt: attempt + 1)
-+            } else {
-+                self.log("\(self.dashboard) 对时：24 款 5 秒内未出画面，跳过补发（保留开流时那一次）")
-+            }
-+        }
-+        condition.lock()
-+        if closed { condition.unlock(); timer.cancel(); timer.resume(); return }
-+        timers.append(timer)
-+        condition.unlock()
-+        timer.resume()
-+    }
-+
-+    /// v13：会话就绪后先开一个观察窗（默认 4 秒）。
-+    /// 窗口内收到仪表自己的 0x10450 → 判为新款固件，只被动应答，绝不主动写时间；
-+    /// 窗口内一直没收到 → 判为老款固件，主动补发一次，且本会话不再重复。
-+    /// 这样“是不是老款”不再依赖 HUID/型号文本，同一台车每次行为一致。
++    /// v17：对时只做被动应答，绝不主动改仪表时间。
++    /// 用户明确要求"屏幕自身的时间不受影响"：仪表自己走时最准，手机时间只在它主动发 0x10450 时作答。
 +    private func startTimeSyncWindow(_ reason: String) {
 +        condition.lock()
 +        if timeSyncWindowStarted || closed { condition.unlock(); return }
 +        timeSyncWindowStarted = true
 +        condition.unlock()
-+        log("\(dashboard) 对时观察窗口开始（\(Int(Self.timeSyncWindowSeconds)) 秒）：\(reason)")
++        log("\(dashboard) 对时改为被动模式（只在仪表发 0x10450 时应答）：\(reason)")
 +
 +        let timer = DispatchSource.makeTimerSource(queue: scheduler)
 +        timer.schedule(deadline: .now() + Self.timeSyncWindowSeconds)
 +        timer.setEventHandler { [weak self] in
 +            guard let self else { return }
-+            var shouldPush = false
-+            var answered = false
 +            self.condition.lock()
-+            answered = self.receivedTimeRequest
-+            if !self.receivedTimeRequest && !self.proactiveTimeSent && !self.closed {
-+                self.proactiveTimeSent = true
-+                shouldPush = true
-+            }
++            let answered = self.receivedTimeRequest
 +            self.condition.unlock()
-+            if shouldPush {
-+                self.pushTimeNow("窗口期未收到 0x10450")
-+                self.log("\(self.dashboard) 对时：窗口期未收到 0x10450，判定为老款固件，已主动下发一次（本会话仅此一次）")
-+            } else if answered {
-+                self.log("\(self.dashboard) 对时：仪表已自行请求过 0x10450，本会话不再主动推送时间")
++            if answered {
++                self.log("\(self.dashboard) 对时：仪表已自行请求 0x10450，已按手机时间应答（仅此一次）")
++            } else {
++                self.log("\(self.dashboard) 对时：窗内仪表未请求时间，保持仪表自身计时不动")
 +            }
 +        }
 +        condition.lock()
@@ -1677,17 +1708,6 @@ index 0000000..2d4cc3e
 +        timers.append(timer)
 +        condition.unlock()
 +        timer.resume()
-+    }
-+
-+    /// v12：主动把时间推给仪表（不等它发 0x10450）。开流成功、退出投屏前各补一次。
-+    private func pushTimeNow(_ label: String) {
-+        guard let socket = controlSocket else { return }
-+        do {
-+            try sendTime(socket, command: Command.queryTime, proactive: true)
-+            log("\(dashboard) \(label)：已主动下发对时")
-+        } catch {
-+            log("\(dashboard) \(label)：主动对时下发失败 \(error.localizedDescription)")
-+        }
 +    }
 +
 +    /// 东八区偏移（毫秒）。仪表要的是"本地时间毫秒"，不是 UTC。
@@ -1858,7 +1878,8 @@ index 0000000..2d4cc3e
 +                // v16：8 秒没新拉帧就先要关键帧（1.0.9 里「等待仪表逐帧请求」同思路），
 +                // 不等 20 秒，画面定格的恢复时间缩短一半以上。
 +                self.onNeedKeyframe?()
-+                self.alert("stall-early", "仪表已 8 秒没有新拉帧：已提前申请关键帧尝试恢复画面（不重连）")
++                self.onStreamStalled?()
++                self.alert("stall-early", "仪表已 8 秒没有新拉帧：已提前申请关键帧，并让编码端降一档码率保平稳（不重连）")
 +            }
 +            if stalled == 6 {
 +                self.alert("stall", "仪表已 12 秒没有拉帧：画面可能已定格，先继续观察，不拆会话")
@@ -2035,8 +2056,6 @@ index 0000000..2d4cc3e
 +            log("\(dashboard) [10711] 仪表要求开流，已回 0x0071，等 10710 逐帧拉取")
 +            startFirstFrameWatchdog()
 +            startTimeSyncWindow("RV 通道开流后")
-+            // v14：24 款（旧 RV 通道）出画面后再补一次对时；其它车型不受影响。
-+            if legacyRV { scheduleLegacySecondTimeSync() }
 +
 +        case RvCommand.screenEvent:
 +            break
