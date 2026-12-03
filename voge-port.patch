@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..268d788 100644
+index c8fcf80..8161aaf 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -61,7 +61,14 @@ index c8fcf80..268d788 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -115,28 +128,32 @@ final class CfmotoOutput {
+@@ -108,35 +121,38 @@ final class CfmotoOutput {
+         private var parameters = VideoParameterSets(codec: .h264)
+         private var waitingForIDR = true
+         private var latest: CVPixelBuffer?
+-        private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+         private var lastKeyframe = -Double.infinity
+         private var lastCodecFailure = -Double.infinity
+         private var status = ""
  
          init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
               profile: CfmotoProfile, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
@@ -98,7 +105,7 @@ index c8fcf80..268d788 100644
                  let identityProvider: () throws -> TailingIdentity =
                      profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load
                  while active {
-@@ -151,28 +168,55 @@ final class CfmotoOutput {
+@@ -151,28 +167,58 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -121,8 +128,11 @@ index c8fcf80..268d788 100644
                      guard installConnection(conn) else { break }
 +                    if let voge = conn as? VogeConnection {
 +                        voge.onNegotiatedSize = { [weak self] width, height in
-+                            self?.onNegotiatedSize?(width, height)
++                            guard let self else { return }
++                            self.queue.async { self.applyNegotiatedSize(width, height) }
++                            self.onNegotiatedSize?(width, height)
 +                        }
++                        voge.onNeedKeyframe = { [weak self] in self?.requestKeyframe() }
 +                    }
                      do {
                          try conn.start()
@@ -161,7 +171,7 @@ index c8fcf80..268d788 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +264,7 @@ final class CfmotoOutput {
+@@ -220,7 +266,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -170,7 +180,7 @@ index c8fcf80..268d788 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -232,6 +276,18 @@ final class CfmotoOutput {
+@@ -232,6 +278,18 @@ final class CfmotoOutput {
                              let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
                              retryAttempt += 1
                              onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
@@ -189,7 +199,7 @@ index c8fcf80..268d788 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -255,8 +311,8 @@ final class CfmotoOutput {
+@@ -255,8 +313,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -200,7 +210,7 @@ index c8fcf80..268d788 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +322,14 @@ final class CfmotoOutput {
+@@ -266,14 +324,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -217,7 +227,7 @@ index c8fcf80..268d788 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +347,7 @@ final class CfmotoOutput {
+@@ -291,7 +349,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -226,6 +236,100 @@ index c8fcf80..268d788 100644
                  cancelled = true
                  let old = connection
                  connection = nil
+@@ -300,6 +358,23 @@ final class CfmotoOutput {
+             current?.close()
+         }
+ 
++        /// v15：仪表改报面板尺寸时，编码器必须立刻按新尺寸重建。
++        /// 老逻辑只在 start() 时读一次 mediaSize，仪表中途改尺寸后仍按旧尺寸编码，
++        /// 仪表按新画布解码 → 整片花屏 / 画面被拉伸。
++        private func applyNegotiatedSize(_ width: Int, _ height: Int) {
++            let w = max(16, width & ~15)
++            let h = max(16, height & ~15)
++            guard w != encodeWidth || h != encodeHeight else { return }
++            encodeWidth = w
++            encodeHeight = h
++            encoder?.invalidate()
++            encoder = nil
++            lastKeyframe = -.infinity
++            scaledBuffer = nil
++            scaledBufferSize = (0, 0)
++            onLog("【故障告警】\(profile.label)仪表改报面板尺寸 \(w)×\(h)：已重建编码器并强制关键帧，防止花屏")
++        }
++
+         func append(_ data: Data, keyframe: Bool) {
+             var firstFrame = false
+             let (accepted, needsKeyframe) = lock.withLock {
+@@ -411,6 +486,17 @@ final class CfmotoOutput {
+             }
+         }
+ 
++        /// 合成器：GPU 渲染。老版本用软件渲染器，1024×608@30fps 全靠 CPU 缩放，
++        /// 一忙就掉帧、卡顿，画面看着像"花一下"。
++        private lazy var compositor = CIContext(options: [.cacheIntermediates: false])
++        private lazy var renderColorSpace = CGColorSpaceCreateDeviceRGB()
++        private lazy var blackBackground = CIImage(color: .black)
++
++        /// 把 CarPlay 画面等比缩放后居中铺到仪表画布上。
++        /// v15 三个要点：
++        /// 1. 缩小时用 Lanczos（带预滤波），双线性直缩会把斜线、文字边缘缩成锯齿（这就是"边缘毛刺"）；
++        /// 2. 平移一律取整像素，半像素偏移会让边缘那一列像素半透明，叠黑底后变成一条灰毛边；
++        /// 3. 等比缩放后留边不到 2 像素时直接铺满，省掉那条细黑缝。
+         private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
+             let width = encodeWidth, height = encodeHeight
+             if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
+@@ -429,20 +515,43 @@ final class CfmotoOutput {
+                 buffer = created
+             }
+             let source = CIImage(cvPixelBuffer: image)
+-            let scale = min(CGFloat(width) / source.extent.width, CGFloat(height) / source.extent.height)
+-            let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+-            let positioned = scaled.transformed(by: CGAffineTransform(
+-                translationX: (CGFloat(width) - scaled.extent.width) / 2,
+-                y: (CGFloat(height) - scaled.extent.height) / 2))
++            let sourceExtent = source.extent
++            guard sourceExtent.width > 1, sourceExtent.height > 1 else { return image }
++
++            var scaleX = CGFloat(width) / sourceExtent.width
++            var scaleY = CGFloat(height) / sourceExtent.height
++            // 等比：取小的那一轴，另一边留黑边。
++            let fit = min(scaleX, scaleY)
++            scaleX = fit
++            scaleY = fit
++            if abs(sourceExtent.width * fit - CGFloat(width)) <= 2 { scaleX = CGFloat(width) / sourceExtent.width }
++            if abs(sourceExtent.height * fit - CGFloat(height)) <= 2 { scaleY = CGFloat(height) / sourceExtent.height }
++
++            let scaled: CIImage
++            if max(scaleX, scaleY) < 1, let lanczos = CIFilter(name: "CILanczosScaleTransform") {
++                lanczos.setValue(source, forKey: kCIInputImageKey)
++                lanczos.setValue(scaleX, forKey: kCIInputScaleKey)
++                lanczos.setValue(scaleX / scaleY, forKey: kCIInputAspectRatioKey)
++                scaled = lanczos.outputImage ?? source.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
++            } else {
++                scaled = source.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
++            }
++            // 先裁到源图范围，避免缩放核把画面外的像素卷进来形成亮边。
++            let clipped = scaled.cropped(to: scaled.extent)
++            let offsetX = ((CGFloat(width) - clipped.extent.width) / 2).rounded()
++            let offsetY = ((CGFloat(height) - clipped.extent.height) / 2).rounded()
++            let positioned = clipped.transformed(by: CGAffineTransform(translationX: offsetX, y: offsetY))
+             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+-            compositor.render(positioned.composited(over: CIImage(color: .black)).cropped(to: bounds),
+-                              to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
++            compositor.render(blackBackground.cropped(to: bounds).composited(over: positioned).cropped(to: bounds),
++                              to: buffer, bounds: bounds, colorSpace: renderColorSpace)
+             return buffer
+         }
+ 
+         private func logCodecFailure(_ stage: String, _ error: Error) {
+             let now = ProcessInfo.processInfo.systemUptime
+-            if now - lastCodecFailure > 4 { onLog("\(profile.label)\(stage)恢复：\(error.localizedDescription)") }
++            if now - lastCodecFailure > 4 {
++                onLog("【故障告警】\(profile.label)\(stage)失败：\(error.localizedDescription)；已丢弃该帧并申请关键帧，画面可能瞬花一下")
++            }
+             lastCodecFailure = now
+         }
+ 
 diff --git a/App/Info.plist b/App/Info.plist
 index b4de34d..8a2a3d5 100644
 --- a/App/Info.plist
@@ -933,10 +1037,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..061adcb
+index 0000000..06fc5dc
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1010 @@
+@@ -0,0 +1,1068 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -1023,6 +1127,9 @@ index 0000000..061adcb
 +    /// 仪表报完真实面板尺寸后回调（已做 16 对齐）。上层用它把 CarPlay 渲染尺寸改成一致，
 +    /// 否则 800×480 的 CarPlay 画面塞进 800×336 的面板会缩到 70% 并左右留黑边。
 +    var onNegotiatedSize: ((Int, Int) -> Void)?
++    /// v15：仪表重新建立画面通道后，旧连接里缓存的 SPS/PPS 已经对不上了，
++    /// 必须让上层重新要一个关键帧，否则仪表解不出参考帧，整屏花屏。
++    var onNeedKeyframe: (() -> Void)?
 +
 +    private let condition = NSCondition()
 +    private var resources: [TailingSocket] = []
@@ -1062,6 +1169,11 @@ index 0000000..061adcb
 +    /// 每来一次 0x0072 加一；`answeredThrough` 记录已回帧到哪一次，用于空回看门狗。
 +    private var pollGeneration = 0
 +    private var answeredThrough = 0
++    /// v15：心跳定时器只能有一个。控制口重连会再走一次 0x10010，
++    /// 以前会再起一份心跳，两份都跑看门狗，32 秒判死被缩成 16 秒，实车就是"突然断一下"。
++    private var heartbeatStarted = false
++    /// v15：故障告警限流（同一个故障 10 秒内只喊一次，避免刷屏）。
++    private var alertTimes: [String: Double] = [:]
 +    private let scheduler = DispatchQueue(label: "CarWithin.voge.scheduler")
 +
 +    init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
@@ -1138,10 +1250,9 @@ index 0000000..061adcb
 +        var index = 0
 +        while true {
 +            condition.lock()
-+            let finished = closed || (video != nil && configured && mediaStarted)
-+            let broken = failure != nil
++            let broken = closed || failure != nil
 +            condition.unlock()
-+            if finished || broken { break }
++            if broken { break }
 +            attempt += 1
 +            let package = packages[index % packages.count]
 +            index += 1
@@ -1171,8 +1282,16 @@ index 0000000..061adcb
 +            } catch {
 +                log("\(dashboard) 敲门#\(attempt) \(target):\(Port.probe) \(package) 失败：\(error.localizedDescription)")
 +            }
++            // v15：10930 是仪表判断"手机还在线"的锚点，推流期间断了也必须立刻重建，
++            // 老逻辑一套上画面就退出保活，仪表 2 分钟后照样把会话踢掉（投屏两分钟断一次）。
++            condition.lock()
++            let stillAlive = !closed && failure == nil
++            condition.unlock()
++            if stillAlive {
++                alert("probe", "10930 保活连接断开：仪表会在约 2 分钟后判定手机离线并踢掉投屏；已立即重连保活")
++            }
 +            socket.close()
-+            Thread.sleep(forTimeInterval: 2.5)
++            Thread.sleep(forTimeInterval: stillAlive ? 1.0 : 2.5)
 +        }
 +    }
 +
@@ -1209,13 +1328,18 @@ index 0000000..061adcb
 +                log("\(dashboard) ★ 仪表回连 TCP\(port)（来源 \(accepted.peer)）")
 +                if port == Port.video || port == Port.rvData {
 +                    condition.lock()
-+                    let duplicate = (port == Port.video ? video : rvData) != nil
-+                    if !duplicate {
-+                        if port == Port.video { video = socket } else { rvData = socket }
-+                    }
++                    let previous = port == Port.video ? video : rvData
++                    if port == Port.video { video = socket } else { rvData = socket }
++                    // 新通道进来，看门狗从零开始算，别用旧连接的停滞计数误判卡死。
++                    lastSeenPollGeneration = pollGeneration
++                    stalledHeartbeats = 0
 +                    condition.broadcast()
 +                    condition.unlock()
-+                    if duplicate { release(socket); continue }
++                    if let previous, previous !== socket {
++                        alert("video-takeover", "画面通道 TCP\(port) 被仪表重新建立：旧视频连接已失效并替换，已切换新连接并申请关键帧，防止花屏")
++                        release(previous)
++                        onNeedKeyframe?()
++                    }
 +                }
 +                if port == Port.control {
 +                    condition.lock(); controlSocket = socket; condition.unlock()
@@ -1251,11 +1375,28 @@ index 0000000..061adcb
 +        } catch { fail(error) }
 +    }
 +
++    /// 【故障告警】统一出口：中文写清"哪里坏了、现在怎么处理"，实车日志一眼能看懂。
++    private func alert(_ key: String, _ text: String) {
++        let now = ProcessInfo.processInfo.systemUptime
++        condition.lock()
++        let last = alertTimes[key] ?? -1_000
++        let show = now - last >= 10
++        if show { alertTimes[key] = now }
++        condition.unlock()
++        guard show else { return }
++        log("【故障告警】\(dashboard) \(text)")
++    }
++
 +    private func release(_ socket: TailingSocket) {
 +        socket.close()
 +        condition.lock()
 +        resources.removeAll { $0 === socket }
++        // v15 根因修复：以前只关 socket、不清引用，视频口断过一次以后 video 一直非 nil，
++        // 仪表重连 10920 会被当成"重复连接"直接丢掉，画面要等 32 秒看门狗拆整条会话才恢复。
 +        if controlSocket === socket { controlSocket = nil }
++        if video === socket { video = nil }
++        if rvData === socket { rvData = nil }
++        condition.broadcast()
 +        condition.unlock()
 +    }
 +
@@ -1347,11 +1488,8 @@ index 0000000..061adcb
 +        }
 +    }
 +
-+    /// 5.9：这些命令只回 ACK、不刷日志（仪表会高频重发，日志会被淹掉）。
-+    private static let silentCommands: Set<UInt32> = []
-+
++    /// 5.9：未识别命令的日志限流（同一命令最多打印 3 次，仪表会高频重发，日志会被淹掉）。
 +    private func noteUnknownCommand(_ command: UInt32) -> Bool {
-+        if Self.silentCommands.contains(command) { return false }
 +        condition.lock(); defer { condition.unlock() }
 +        let count = (unknownCommandCounts[command] ?? 0) + 1
 +        unknownCommandCounts[command] = count
@@ -1617,6 +1755,13 @@ index 0000000..061adcb
 +    }
 +
 +    private func startHeartbeat(on socket: TailingSocket) {
++        condition.lock()
++        if heartbeatStarted || closed {
++            condition.unlock()
++            return
++        }
++        heartbeatStarted = true
++        condition.unlock()
 +        let timer = DispatchSource.makeTimerSource(queue: scheduler)
 +        timer.schedule(deadline: .now() + 2, repeating: 2)
 +        timer.setEventHandler { [weak self] in
@@ -1633,21 +1778,36 @@ index 0000000..061adcb
 +            }
 +            self.lastSeenPollGeneration = generation
 +            let stalled = self.stalledHeartbeats
-+            let giveUp = stalled >= 15
++            // v15：先救再断。20 秒没拉帧先申请关键帧 + 重发画布参数，两次都救不回来（44 秒）才拆会话，
++            // 避免仪表只是短暂停拉就被整条链路拆掉、换来一次几秒黑屏。
++            let nudge = stalled == 10
++            let giveUp = stalled >= 22
 +            self.condition.unlock()
 +            if stalled == 6 {
-+                self.log("\(self.dashboard) 警告：仪表已 12 秒没有拉帧（画面可能定格），继续观察")
++                self.alert("stall", "仪表已 12 秒没有拉帧：画面可能已定格，先继续观察，不拆会话")
++            }
++            if nudge {
++                self.onNeedKeyframe?()
++                self.alert("stall-nudge", "仪表已 20 秒没有拉帧：已重发关键帧并刷新画布参数尝试唤醒（仍不重连）")
 +            }
 +            if giveUp {
-+                self.log("\(self.dashboard) 仪表已 \(stalled * 2) 秒没有拉帧，判定卡死，主动断开重连")
++                self.alert("stall-giveup", "仪表已 \(stalled * 2) 秒没有拉帧且唤醒无效：判定卡死，主动断开整条会话让上层重连")
 +                self.fail(TailingError.timeout(CWL("仪表长时间未拉帧，主动重连")))
 +                return
 +            }
 +            guard active else { return }
 +            do {
-+                try socket.write(TailingProtocol.control(Command.heartbeat))
++                let target = self.controlSocket ?? socket
++                try target.write(TailingProtocol.control(Command.heartbeat))
 +            } catch {
-+                self.fail(error)
++                self.condition.lock()
++                let streaming = self.mediaStarted && (self.video != nil || self.rvData != nil)
++                self.condition.unlock()
++                if streaming {
++                    self.alert("heartbeat", "心跳发不出去：控制通道 10922 已断开，但画面仍在推流，先保持会话等仪表重连控制口")
++                } else {
++                    self.fail(error)
++                }
 +            }
 +        }
 +        condition.lock()
@@ -1940,6 +2100,8 @@ index 0000000..061adcb
 +        timers.removeAll()
 +        video = nil
 +        rvData = nil
++        controlSocket = nil
++        heartbeatStarted = false
 +        lastPayload = nil
 +        condition.broadcast()
 +        condition.unlock()
