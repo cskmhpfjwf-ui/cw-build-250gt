@@ -1309,10 +1309,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..4440280
+index 0000000..d3b82d4
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1340 @@
+@@ -0,0 +1,1367 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1455,6 +1455,9 @@ index 0000000..4440280
 +    private var video: TailingSocket?
 +    /// v12：控制面 10922 的 socket。主动对时要往这条连接上写 0x10451，不能等仪表来问。
 +    private var controlSocket: TailingSocket?
++    /// v22：仪表会**同时**开两条 10922（各发一次 0x10010，都是完整握手），
++    /// 以前只留一条、把另一条关掉，仪表立刻重连，形成"连不上"的死循环。两条都留着，各跑各的 controlLoop。
++    private var controlSockets: [TailingSocket] = []
 +    /// 老 RV 通道（24 款 250GT）：10710 数据口连进来后，帧从这里写出去。
 +    private var rvData: TailingSocket?
 +    private var configured = false
@@ -1663,15 +1666,17 @@ index 0000000..4440280
 +                }
 +                if port == Port.control {
 +                    condition.lock()
++                    if !controlSockets.contains(where: { $0 === socket }) { controlSockets.append(socket) }
 +                    let previous = controlSocket
++                    // 主动下发（0x20020 画面参数、心跳、对时应答）统一走最新那条，仪表刚建的那条一定在听。
 +                    controlSocket = socket
++                    let liveControls = controlSockets.count
 +                    condition.broadcast()
 +                    condition.unlock()
 +                    if let previous, previous !== socket {
-+                        // 实测日志里出现过两次「★ 仪表回连 TCP10922」：仪表重连控制口后旧连接还挂着，
-+                        // 两条 controlLoop 并行收命令、各自回 ACK，仪表会看到重复应答，日志里也会打两次断开。
-+                        alert("control-takeover", "控制通道 10922 被仪表重新建立：旧控制连接已关闭并改由新连接接管，避免重复回包")
-+                        release(previous)
++                        // v22：不再关掉旧连接。仪表同时开两条 10922 是它的正常行为（各发一次 0x10010），
++                        // 关掉任何一条它都会立刻重开，v20/v21 就是这样每 1–2 秒被顶一次、始终进不到出画。
++                        log("\(dashboard) 控制通道 10922 新增一条（现有 \(liveControls) 条并存，旧连接保持不动）")
 +                    }
 +                }
 +                DispatchQueue.global(qos: .userInitiated).async { [self] in
@@ -1696,10 +1701,11 @@ index 0000000..4440280
 +                            // 旧连接的 controlLoop 于是抛 .closed —— 以前这里当成"会话没了"，直接 fail 整条链路，
 +                            // 结果 0.4 秒重建、再被顶掉、再 fail，每 2 秒一轮死循环，车机上就是"连不上"。
 +                            // 被顶替的旧连接只该安静退出，会话交给新连接继续。
-+                            let replacedControl = (port == Port.control) && controlSocket !== nil && controlSocket !== socket
++                            // v22：还有别的 10922 活着（仪表通常两条并存），这条断了不算会话断。
++                            let otherControlAlive = (port == Port.control) && controlSockets.contains { $0 !== socket }
 +                            condition.unlock()
-+                            if replacedControl {
-+                                log("\(dashboard) 旧的 10922 连接已让位给新连接，安静退出，会话保持")
++                            if otherControlAlive {
++                                log("\(dashboard) 这条 10922 断开，但另有一条控制连接在线，会话保持")
 +                            } else if stillStreaming {
 +                                log("\(dashboard) 控制通道断开，但媒体已在推流，保持会话不重连")
 +                            } else {
@@ -1731,7 +1737,8 @@ index 0000000..4440280
 +        resources.removeAll { $0 === socket }
 +        // v15 根因修复：以前只关 socket、不清引用，视频口断过一次以后 video 一直非 nil，
 +        // 仪表重连 10920 会被当成"重复连接"直接丢掉，画面要等 32 秒看门狗拆整条会话才恢复。
-+        if controlSocket === socket { controlSocket = nil }
++        controlSockets.removeAll { $0 === socket }
++        if controlSocket === socket { controlSocket = controlSockets.last }
 +        if video === socket { video = nil }
 +        if rvData === socket { rvData = nil }
 +        condition.broadcast()
@@ -2155,6 +2162,26 @@ index 0000000..4440280
 +    /// 250GT 是 800×480，若仍按档案默认的 1024×608 声明，仪表会按错误画布建屏，
 +    /// 表现为画面只占一角或拉伸。协商前用档案默认值，协商后立刻切过来。
 +    /// 5.4：保证 0x20020 定时器只启动一次。谁先到（仪表的 0x20000 或握手后的主动补发）谁生效。
++    /// v22：仪表同时开两条 10922 时，关键下行（心跳、画布参数）往每条各发一份——
++    /// 它到底在自己哪一条上收命令不确定，发一份到错的通道就等于没发。
++    private func broadcastControl(_ command: UInt32, payload: Data) throws {
++        condition.lock()
++        let sockets = controlSockets.isEmpty ? (controlSocket.map { [$0] } ?? []) : controlSockets
++        condition.unlock()
++        guard !sockets.isEmpty else { throw TailingError.timeout(CWL("控制通道 10922 不在线")) }
++        var lastError: Error?
++        var sent = 0
++        for target in sockets {
++            do {
++                try target.write(TailingProtocol.control(command, payload: payload))
++                sent += 1
++            } catch {
++                lastError = error
++            }
++        }
++        if sent == 0, let lastError { throw lastError }
++    }
++
 +    private func startDisplayConfigurationIfNeeded(on socket: TailingSocket, reason: String) {
 +        condition.lock()
 +        if displayConfigurationStarted {
@@ -2194,7 +2221,7 @@ index 0000000..4440280
 +                "mode": 1
 +            ]) else { return }
 +            do {
-+                try socket.write(TailingProtocol.control(0x20020, payload: payload))
++                try self.broadcastControl(0x20020, payload: payload)
 +                if changed { self.log("\(self.dashboard) 画布参数切换为 \(size.width)×\(size.height)") }
 +            } catch {
 +                self.fail(error)
@@ -2262,10 +2289,9 @@ index 0000000..4440280
 +    /// 立即重发一次画布参数（0x20020），不等 3 秒定时器。首帧卡住或仪表停拉帧时用来把仪表"叫醒"。
 +    private func refreshDisplayConfiguration() {
 +        condition.lock()
-+        let socket = controlSocket
 +        let size = configured ? negotiated : defaultSize
 +        condition.unlock()
-+        guard let socket, let payload = try? TailingProtocol.json([
++        guard let payload = try? TailingProtocol.json([
 +            "displayRotation": Identity.displayRotation,
 +            "width": size.width,
 +            "height": size.height,
@@ -2273,7 +2299,7 @@ index 0000000..4440280
 +            "enableAOAHid": false,
 +            "mode": 1
 +        ]) else { return }
-+        try? socket.write(TailingProtocol.control(0x20020, payload: payload))
++        try? broadcastControl(0x20020, payload: payload)
 +    }
 +
 +    private func startHeartbeat(on socket: TailingSocket) {
@@ -2326,8 +2352,8 @@ index 0000000..4440280
 +            }
 +            guard active else { return }
 +            do {
-+                let target = self.controlSocket ?? socket
-+                try target.write(TailingProtocol.control(Command.heartbeat))
++                // v22：两条 10922 各发一份心跳，只发最新那条会让另一条被仪表判空闲。
++                try self.broadcastControl(Command.heartbeat, payload: Data())
 +            } catch {
 +                self.condition.lock()
 +                let streaming = self.mediaStarted && (self.video != nil || self.rvData != nil)
@@ -2645,6 +2671,7 @@ index 0000000..4440280
 +        video = nil
 +        rvData = nil
 +        controlSocket = nil
++        controlSockets.removeAll()
 +        heartbeatStarted = false
 +        lastPayload = nil
 +        condition.broadcast()
