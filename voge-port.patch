@@ -1346,10 +1346,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..6e9cb68
+index 0000000..26578b1
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1376 @@
+@@ -0,0 +1,1382 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1888,7 +1888,13 @@ index 0000000..6e9cb68
 +
 +        case 0x20000:
 +            try reply(socket, command)
-+            startDisplayConfigurationIfNeeded(on: socket, reason: "仪表打开控制通道 0x20000")
++            if pageMode == 2 {
++                // v32：实测验证通过的那条时序——0x20000 只回 ACK，画布等 SN 校验走完再发。
++                // 若在这里立刻发 0x20020，24 款仪表 RTC 会被清成默认值（2022 或 2026/01/01）。
++                log("\(dashboard) 0x20000 已回 ACK；画布留给 SN 校验之后的 300ms 补发（已验证时序）")
++            } else {
++                startDisplayConfigurationIfNeeded(on: socket, reason: "仪表打开控制通道 0x20000")
++            }
 +
 +        case 0x30000, 0x33000, 0x34000, 0x80000:
 +            try reply(socket, command)
