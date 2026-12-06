@@ -1309,10 +1309,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..e59ba0c
+index 0000000..4440280
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1332 @@
+@@ -0,0 +1,1340 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1691,8 +1691,16 @@ index 0000000..e59ba0c
 +                        if port != Port.media {
 +                            condition.lock()
 +                            let stillStreaming = mediaStarted && (video != nil || rvData != nil)
++                            // v21：这条连接是不是已经被新连接顶替掉的旧连接？
++                            // 仪表会同时开两条 10922：接管逻辑会主动关掉旧的那条，
++                            // 旧连接的 controlLoop 于是抛 .closed —— 以前这里当成"会话没了"，直接 fail 整条链路，
++                            // 结果 0.4 秒重建、再被顶掉、再 fail，每 2 秒一轮死循环，车机上就是"连不上"。
++                            // 被顶替的旧连接只该安静退出，会话交给新连接继续。
++                            let replacedControl = (port == Port.control) && controlSocket !== nil && controlSocket !== socket
 +                            condition.unlock()
-+                            if stillStreaming {
++                            if replacedControl {
++                                log("\(dashboard) 旧的 10922 连接已让位给新连接，安静退出，会话保持")
++                            } else if stillStreaming {
 +                                log("\(dashboard) 控制通道断开，但媒体已在推流，保持会话不重连")
 +                            } else {
 +                                fail(error)
