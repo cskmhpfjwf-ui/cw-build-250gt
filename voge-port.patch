@@ -1346,10 +1346,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..18bd061
+index 0000000..bd59b2d
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1431 @@
+@@ -0,0 +1,1432 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -2056,6 +2056,7 @@ index 0000000..18bd061
 +            + "断流 \(breaks) 次（目标 0，\(breaks == 0 ? "达标" : "异常")）｜"
 +            + "定格救场 \(froze) 次（目标 ≤1，\(froze <= 1 ? "达标" : "超标")）｜"
 +            + "空档补帧 \(rescues) 次｜共 \(frames) 帧 / \(String(format: "%.1f", Double(bytes) / 1_048_576)) MB / \(String(format: "%.0f", streaming)) 秒")
++    }
 +
 +    /// v19：仪表主动发 0x10450 时才回，且回什么由 `timeSyncMode` 决定。
 +    ///
