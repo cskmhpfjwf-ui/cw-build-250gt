@@ -1309,10 +1309,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..d3b82d4
+index 0000000..9c5df11
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1367 @@
+@@ -0,0 +1,1381 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1465,6 +1465,8 @@ index 0000000..d3b82d4
 +    /// v13：对时改成“先观察、后补发”。判断依据从型号/HUID 文本换成运行时行为，
 +    /// 避免同一台车有时被当成新款、有时被当成老款，导致仪表时间时而改动、时而不动。
 +    private var receivedTimeRequest = false
++    /// v23：10930 被仪表主动关掉后只提示一次，之后静默慢探测，避免每 10 秒一条"会被踢投屏"的假告警。
++    private var probeQuietLogged = false
 +    private var timeSyncWindowStarted = false
 +    private static let timeSyncWindowSeconds: Double = 4
 +    private var frameRequested = false
@@ -1609,12 +1611,24 @@ index 0000000..d3b82d4
 +            // 老逻辑一套上画面就退出保活，仪表 2 分钟后照样把会话踢掉（投屏两分钟断一次）。
 +            condition.lock()
 +            let stillAlive = !closed && failure == nil
++            // v23：25/26 款固件一旦建立 10922 会话，会主动关掉 10930 并不再监听（实车日志：ECD 后
++            // 敲门全部 connection refused）。这时再按 1 秒一次猛敲，是纯噪声，还会刷出一堆"2 分钟后踢投屏"的假告警。
++            let sessionUp = !controlSockets.isEmpty || video != nil || rvData != nil
++            let quietAlreadyLogged = probeQuietLogged
++            if sessionUp { probeQuietLogged = true }
 +            condition.unlock()
 +            if stillAlive {
-+                alert("probe", "10930 保活连接断开：仪表会在约 2 分钟后判定手机离线并踢掉投屏；已立即重连保活")
++                if sessionUp {
++                    if !quietAlreadyLogged {
++                        log("\(dashboard) 10930 已被仪表主动关闭（10922 会话已建立，仪表不再监听敲门口）：改为 30 秒静默探测，不再告警、不再猛敲")
++                    }
++                } else {
++                    alert("probe", "10930 保活连接断开：仪表会在约 2 分钟后判定手机离线并踢掉投屏；已立即重连保活")
++                }
 +            }
 +            socket.close()
-+            Thread.sleep(forTimeInterval: stillAlive ? 1.0 : 2.5)
++            let pause: TimeInterval = !stillAlive ? 2.5 : (sessionUp ? 30 : 1.0)
++            Thread.sleep(forTimeInterval: pause)
 +        }
 +    }
 +
