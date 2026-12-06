@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..302635a 100644
+index c8fcf80..bf0f44e 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -25,24 +25,25 @@ index c8fcf80..302635a 100644
  
      /// 极核码率公式：2.5 Mbit/s @25 FPS，按协商帧率线性换算。
      static func bitrate(for fps: Int) -> Int { 2_500_000 * max(1, fps) / 25 }
-@@ -53,11 +60,14 @@ final class CfmotoOutput {
+@@ -53,11 +60,15 @@ final class CfmotoOutput {
  
      func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
                 onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
 -               requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil) {
 +               requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
 +               onNegotiatedSize: ((Int, Int) -> Void)? = nil, bitrateCap: Int = 0,
-+               timeSyncMode: VogeTimeSyncMode = .auto) {
++               timeSyncMode: VogeTimeSyncMode = .auto, pageMode: Int = 0) {
          stop()
          let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
                             phone: phone, profile: profile,
 -                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp)
 +                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp,
-+                           onNegotiatedSize: onNegotiatedSize, bitrateCap: bitrateCap, timeSyncMode: timeSyncMode)
++                           onNegotiatedSize: onNegotiatedSize, bitrateCap: bitrateCap, timeSyncMode: timeSyncMode,
++                           pageMode: pageMode)
          session = next
          next.start()
      }
-@@ -81,6 +91,14 @@ final class CfmotoOutput {
+@@ -81,6 +92,16 @@ final class CfmotoOutput {
          let onLog: (String) -> Void
          let requestKeyframe: () -> Void
          let onGiveUp: (() -> Void)?
@@ -52,12 +53,14 @@ index c8fcf80..302635a 100644
 +        let bitrateCap: Int
 +        /// v19：仪表校时策略（24 款默认不回，见 VogeTimeSyncMode）。
 +        let timeSyncMode: VogeTimeSyncMode
++        /// v28：跳投屏页的命令方式，见 VogeConnection.pageMode。
++        let pageMode: Int
 +        /// v17：稳定优先时的降档计数。
 +        private var bitrateDowngrades = 0
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -100,7 +118,7 @@ final class CfmotoOutput {
+@@ -100,7 +121,7 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -66,7 +69,7 @@ index c8fcf80..302635a 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -108,35 +126,40 @@ final class CfmotoOutput {
+@@ -108,35 +129,41 @@ final class CfmotoOutput {
          private var parameters = VideoParameterSets(codec: .h264)
          private var waitingForIDR = true
          private var latest: CVPixelBuffer?
@@ -80,7 +83,7 @@ index c8fcf80..302635a 100644
 -             requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil) {
 +             requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
 +             onNegotiatedSize: ((Int, Int) -> Void)? = nil, bitrateCap: Int = 0,
-+             timeSyncMode: VogeTimeSyncMode = .auto) {
++             timeSyncMode: VogeTimeSyncMode = .auto, pageMode: Int = 0) {
              self.queue = queue
              self.localAddress = localAddress
              self.targetAddress = targetAddress
@@ -99,6 +102,7 @@ index c8fcf80..302635a 100644
 +            self.onNegotiatedSize = onNegotiatedSize
 +            self.bitrateCap = bitrateCap
 +            self.timeSyncMode = timeSyncMode
++            self.pageMode = pageMode
          }
  
          func start() {
@@ -112,7 +116,7 @@ index c8fcf80..302635a 100644
                  let identityProvider: () throws -> TailingIdentity =
                      profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load
                  while active {
-@@ -151,28 +174,63 @@ final class CfmotoOutput {
+@@ -151,28 +178,64 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -127,7 +131,8 @@ index c8fcf80..302635a 100644
 +                                         phone: phone, dashboard: profile.label,
 +                                         defaultWidth: profile.vogeWidth, defaultHeight: profile.vogeHeight,
 +                                         defaultFPS: profile.fps, legacyRV: profile.legacyRV,
-+                                         timeSyncMode: self.timeSyncMode, log: onLog)
++                                         timeSyncMode: self.timeSyncMode,
++                                         pageMode: self.pageMode, log: onLog)
 +                        : PxcConnection(localIP: attemptAddress, targetIP: targetAddress,
 +                                        phone: phone, dashboard: profile.label,
 +                                        identityProvider: identityProvider,
@@ -183,7 +188,7 @@ index c8fcf80..302635a 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +278,7 @@ final class CfmotoOutput {
+@@ -220,7 +283,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -192,7 +197,7 @@ index c8fcf80..302635a 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -232,6 +290,18 @@ final class CfmotoOutput {
+@@ -232,6 +295,18 @@ final class CfmotoOutput {
                              let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
                              retryAttempt += 1
                              onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
@@ -211,7 +216,7 @@ index c8fcf80..302635a 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -255,8 +325,8 @@ final class CfmotoOutput {
+@@ -255,8 +330,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -222,7 +227,7 @@ index c8fcf80..302635a 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +336,14 @@ final class CfmotoOutput {
+@@ -266,14 +341,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -239,7 +244,7 @@ index c8fcf80..302635a 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +361,7 @@ final class CfmotoOutput {
+@@ -291,7 +366,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -248,7 +253,7 @@ index c8fcf80..302635a 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +370,37 @@ final class CfmotoOutput {
+@@ -300,6 +375,37 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -286,7 +291,7 @@ index c8fcf80..302635a 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -380,7 +481,8 @@ final class CfmotoOutput {
+@@ -380,7 +486,8 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -296,7 +301,7 @@ index c8fcf80..302635a 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +513,17 @@ final class CfmotoOutput {
+@@ -411,6 +518,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -314,7 +319,7 @@ index c8fcf80..302635a 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +542,43 @@ final class CfmotoOutput {
+@@ -429,20 +547,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -714,7 +719,7 @@ index 8629be4..a2e213a 100644
              // 实车：800×480，wantFps=0，按 24 FPS 编；bitRate 请求 4 194 304。
              return .init(width: 800, height: 480, fps: 24, bitrate: 4_194_304,
 diff --git a/App/NativeReceiver.swift b/App/NativeReceiver.swift
-index 84bdea4..020b384 100644
+index 84bdea4..03d5ed3 100644
 --- a/App/NativeReceiver.swift
 +++ b/App/NativeReceiver.swift
 @@ -62,6 +62,8 @@ final class NativeReceiver {
@@ -726,7 +731,7 @@ index 84bdea4..020b384 100644
      private let motorcycle = MotorcycleOutput(name: "motorcycle")
      private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
      private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
-@@ -180,7 +182,11 @@ final class NativeReceiver {
+@@ -180,7 +182,12 @@ final class NativeReceiver {
                          }
                      } : nil
                      self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
@@ -735,7 +740,8 @@ index 84bdea4..020b384 100644
 +                        onGiveUp: onGiveUp,
 +                        onNegotiatedSize: { [weak self] width, height in self?.onInstrumentSize?(width, height) },
 +                        bitrateCap: configuration.vogeBitrateCap,
-+                        timeSyncMode: VogeTimeSyncMode(rawValue: configuration.vogeTimeSyncMode) ?? .auto)
++                        timeSyncMode: VogeTimeSyncMode(rawValue: configuration.vogeTimeSyncMode) ?? .auto,
++                        pageMode: configuration.vogePageMode)
                  } else {
                      let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                      self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
@@ -787,10 +793,10 @@ index 9d03ac3..8f34c01 100644
              // 表现为每秒卡顿一下。留 1.5 倍余量吸收关键帧峰值。
              let byteLimit = max(1, bitrate * 3 / 2 / 8)
 diff --git a/App/ReceiverConfiguration.swift b/App/ReceiverConfiguration.swift
-index b1934c0..9ae2007 100644
+index b1934c0..aafcb02 100644
 --- a/App/ReceiverConfiguration.swift
 +++ b/App/ReceiverConfiguration.swift
-@@ -40,6 +40,10 @@ struct ReceiverConfiguration {
+@@ -40,6 +40,13 @@ struct ReceiverConfiguration {
      var cfmotoProfile: CfmotoProfile?
      var motorcycleProfile: MotorcycleProfile?
      var motorcycleAddress: String?
@@ -798,11 +804,14 @@ index b1934c0..9ae2007 100644
 +    var vogeBitrateCap = 2_000_000
 +    /// v19：仪表校时策略原始值（0=auto，1=不回，2=毫秒点分，3=毫秒冒号，4=秒级）。
 +    var vogeTimeSyncMode = 0
++    /// v28：跳投屏页的命令（0=0x20480 {"page":1} 现状，1=0x20490 {"status":0} 官方口径，2=不发）。
++    /// 24 款退出投屏后时钟被写成 2022，怀疑是这对跳页命令里某一条触发了仪表重建时钟控件。
++    var vogePageMode = 0
      var eryaVideoPort: UInt16 = 11111
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..b31ce81 100644
+index e20cdee..d118eb1 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -842,7 +851,7 @@ index e20cdee..b31ce81 100644
      private let channelField = UITextField()
      private let openNetworkSwitch = UISwitch()
      private enum SoundOutput: Int, CaseIterable {
-@@ -182,6 +198,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -182,6 +198,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          let index = max(0, min(zeehoAE4iEncodeProfileControl.selectedSegmentIndex, options.count - 1))
          return options[index]
      }
@@ -860,10 +869,15 @@ index e20cdee..b31ce81 100644
 +        let index = max(0, min(vogeTimeSyncModeControl.selectedSegmentIndex, options.count - 1))
 +        return options[index]
 +    }
++    /// v28：跳投屏页的命令（对照组用）。
++    private let vogePageModeControl = ChoiceMenu(items: [CWL("0x20480 跳页（现状）"), CWL("0x20490 官方口径"), CWL("不发跳页命令")])
++    private var selectedVogePageMode: Int {
++        max(0, min(vogePageModeControl.selectedSegmentIndex, 2))
++    }
      private var usesAutomaticZeehoAddress: Bool {
          if outputMode == .zeehoSEPlus { return zeehoSEPlusAutomaticSwitch.isOn }
          return (outputMode == .zeeho || outputMode == .zeehoAE4i) && zeeho62AutomaticSwitch.isOn
-@@ -224,6 +254,67 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -224,6 +259,67 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          default: return nil
          }
      }
@@ -931,7 +945,7 @@ index e20cdee..b31ce81 100644
      private func updateCfmotoStatus(_ message: String) {
          cfmotoStatus.text = message
          cfmotoCardStatus.text = message
-@@ -317,9 +408,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -317,9 +413,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title))
      private enum HeadUnitOutput: Int {
          // Persisted in headUnitOutputV2. Append new modes after existing values.
@@ -943,7 +957,7 @@ index e20cdee..b31ce81 100644
          var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
          var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
          var zxmotoPresetAddress: String? {
-@@ -373,6 +464,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -373,6 +469,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              case .cfmoto675SRR: return .cfmoto675SRR
              case .benelliTRK: return .benelliTRK
              case .vogeDS800X: return .vogeDS800X
@@ -954,7 +968,7 @@ index e20cdee..b31ce81 100644
              case .zontes368E: return .zontes368E
              case .zontes368G: return .zontes368G
              case .zontes703RR: return .zontes703RR
-@@ -513,6 +608,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -513,6 +613,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
          navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
          locationManager.delegate = self
@@ -963,7 +977,7 @@ index e20cdee..b31ce81 100644
          heading.font = .systemFont(ofSize: 32, weight: .bold)
          heading.numberOfLines = 0
  
-@@ -856,6 +953,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -856,6 +958,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              guard let self, self.running, self.outputMode.cfmoto else { return }
              self.updateCfmotoStatus(message)
          }
@@ -976,7 +990,7 @@ index e20cdee..b31ce81 100644
          receiver.onNinebotState = { [weak self] message in
              guard let self, self.running, self.outputMode.ninebotMode != nil else { return }
              self.updateNinebotStatus(message)
-@@ -1050,7 +1153,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1050,7 +1158,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          if let profile = outputMode.motorcycleProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
@@ -989,7 +1003,7 @@ index e20cdee..b31ce81 100644
          }
          if let cfmoto = cfmotoProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-@@ -1387,8 +1494,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1387,8 +1499,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
              config.zeehoAddress = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
          }
@@ -1007,11 +1021,12 @@ index e20cdee..b31ce81 100644
 +            if profile.voge {
 +                config.vogeBitrateCap = selectedVogeBitrateCap.bitsPerSecond
 +                config.vogeTimeSyncMode = selectedVogeTimeSyncMode.rawValue
++                config.vogePageMode = selectedVogePageMode
 +            }
              if profile.transport == .erya {
                  config.eryaVideoPort = UInt16(eryaVideoPortField.text ?? "") ?? 0
                  config.eryaControlPort = UInt16(eryaControlPortField.text ?? "") ?? 0
-@@ -2026,6 +2145,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2026,6 +2151,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          updateAirPlayStatus(CWL("等待启动 CarPlay。"))
          updateCarLifeStatus(CWL("等待启动 CarPlay。"))
          running = false
@@ -1019,7 +1034,7 @@ index e20cdee..b31ce81 100644
          sessionHasVehicleButton = false
          screenAdaptation?.cancel(); screenAdaptation = nil
          reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-@@ -2181,6 +2301,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2181,6 +2307,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zeehoAE4iFrameRateControl.isEnabled = value
          zeehoAE4iBitrateControl.isEnabled = value
          zeehoAE4iEncodeProfileControl.isEnabled = value
@@ -1028,7 +1043,7 @@ index e20cdee..b31ce81 100644
          cfmotoAddressField.isEnabled = value
          ninebotAddressField.isEnabled = value
          ninebot43AddressField.isEnabled = value
-@@ -2391,7 +2513,7 @@ extension ReceiverViewController {
+@@ -2391,7 +2519,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -1037,7 +1052,7 @@ index e20cdee..b31ce81 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2479,6 +2601,14 @@ extension ReceiverViewController {
+@@ -2479,6 +2607,16 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -1049,10 +1064,12 @@ index e20cdee..b31ce81 100644
 +            .flatMap(VogeTimeSyncMode.init(rawValue:)) ?? .auto
 +        vogeTimeSyncModeControl.selectedSegmentIndex = VogeTimeSyncMode.allCases.firstIndex(of: savedTimeMode) ?? 0
 +        vogeTimeSyncModeControl.addTarget(self, action: #selector(vogeTimeSyncModeChanged), for: .valueChanged)
++        vogePageModeControl.selectedSegmentIndex = max(0, min(defaults.integer(forKey: "vogePageMode"), 2))
++        vogePageModeControl.addTarget(self, action: #selector(vogePageModeChanged), for: .valueChanged)
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +2710,19 @@ extension ReceiverViewController {
+@@ -2580,6 +2718,25 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -1061,6 +1078,12 @@ index e20cdee..b31ce81 100644
 +    @objc private func vogeBitrateCapChanged() {
 +        guard !running else { return }
 +        UserDefaults.standard.set(selectedVogeBitrateCap.rawValue, forKey: "vogeBitrateCap")
++        reloadVisibleSettings()
++    }
++    /// v28：跳页命令切换，改完存下来，下次连接生效。
++    @objc private func vogePageModeChanged() {
++        guard !running else { return }
++        UserDefaults.standard.set(selectedVogePageMode, forKey: "vogePageMode")
 +        reloadVisibleSettings()
 +    }
 +    /// 无极仪表校时策略：改完存下来，下次连接生效。
@@ -1072,7 +1095,7 @@ index e20cdee..b31ce81 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3047,9 +3190,19 @@ extension ReceiverViewController {
+@@ -3047,9 +3204,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -1095,7 +1118,7 @@ index e20cdee..b31ce81 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +3704,15 @@ extension ReceiverViewController {
+@@ -3551,6 +3718,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -1105,13 +1128,15 @@ index e20cdee..b31ce81 100644
 +                    rows.append(.info(CWL("说明"), CWL("仪表 0x0010 报的码率高于上限时按上限编码。250GT 花屏、卡顿先降到 1.5 Mbit/s 试；画面偏糊再往上调。")))
 +                    rows.append(.control(CWL("仪表校时"), icon: ("clock.badge.exclamationmark", .systemBlue), vogeTimeSyncModeControl))
 +                    rows.append(.info(CWL("当前策略"), selectedVogeTimeSyncMode.title))
++                    rows.append(.control(CWL("跳投屏页"), icon: ("arrow.turn.down.right", .systemTeal), vogePageModeControl))
++                    rows.append(.info(CWL("说明"), CWL("v28 对照用：24 款退出投屏后时钟变 2022，怀疑是跳页命令触发。若换成「0x20490 官方口径」或「不发」后时钟正常，就说明问题在 0x20480。")))
 +                    rows.append(.info(CWL("说明"), CWL("v27：「自动」= 官方三字段（time/currentTime/currentTimeZone，毫秒，不带 dateTime），照官方 Android SDK 原样回。24 款曾因带 dateTime 的格式被写成 2022；实测「完全静默」也救不回来，说明 Tbox 在会话结束时会把手机时间落盘。仍不对就依次试「毫秒·点分 / 秒级 / 原包回显」。")))
 +                    rows.append(.info(CWL("车把按键"), CWL("已取消：实车日志里仪表全程没有下发任何按键包（0x10350、0x0020 均未出现），协议层与系统层探针都已撤掉，不再影响投屏。")))
 +                }
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3922,8 +4084,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4100,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -1146,7 +1171,7 @@ index e20cdee..b31ce81 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4315,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4331,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
@@ -1309,10 +1334,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..1129c24
+index 0000000..49d743d
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1351 @@
+@@ -0,0 +1,1364 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1444,6 +1469,8 @@ index 0000000..1129c24
 +    private let timeSyncMode: VogeTimeSyncMode
 +    /// 老款（24 款 250GT）：仪表唤醒后走 10711/10710 旧 RV 通道，画面 800×480。
 +    private let legacyRV: Bool
++    /// v28：跳投屏页用哪条命令（0=0x20480 page:1，1=0x20490 status:0，2=不发）。
++    private let pageMode: Int
 +    /// 仪表在 0x0010 里报的目标码率，0 表示没报（此时沿用车型档案的码率）。
 +    private(set) var requestedBitrate: Int = 0
 +    /// 仪表报完真实面板尺寸后回调（已做 16 对齐）。上层用它把 CarPlay 渲染尺寸改成一致，
@@ -1515,6 +1542,7 @@ index 0000000..1129c24
 +         defaultWidth: Int = 1024, defaultHeight: Int = 608, defaultFPS: Int = 30,
 +         legacyRV: Bool = false,
 +         timeSyncMode: VogeTimeSyncMode = .auto,
++         pageMode: Int = 0,
 +         identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
 +         log: @escaping (String) -> Void) {
 +        self.localIP = localIP
@@ -1525,6 +1553,7 @@ index 0000000..1129c24
 +        self.log = log
 +        self.legacyRV = legacyRV
 +        self.timeSyncMode = timeSyncMode
++        self.pageMode = pageMode
 +        self.defaultSize = PxcConnection.MediaSize(width: defaultWidth, height: defaultHeight, fps: defaultFPS)
 +        self.negotiated = PxcConnection.MediaSize(width: defaultWidth, height: defaultHeight, fps: defaultFPS)
 +    }
@@ -1942,9 +1971,18 @@ index 0000000..1129c24
 +        try reply(socket, request.command, payload: Data())
 +        let result: [String: Any] = ["isOk": true, "errCode": 0, "errMsg": "", "id": sn, "client_set": clientSet]
 +        try socket.write(TailingProtocol.control(0x201C0, payload: try TailingProtocol.json(result)))
-+        // 不补这一条，仪表会一直停在车机页不跳走。
-+        try socket.write(TailingProtocol.control(0x20480, payload: try TailingProtocol.json(["page": 1])))
-+        log("\(dashboard) → SN 校验通过并跳到投屏页")
++        switch pageMode {
++        case 1:
++            // 官方 Android 在 0x20000 之后发的是 0x20490 {"status":0}，从来不发 0x20480。
++            try socket.write(TailingProtocol.control(0x20490, payload: try TailingProtocol.json(["status": 0])))
++            log("\(dashboard) → SN 校验通过，按官方口径发 0x20490 {\"status\":0} 跳投屏页")
++        case 2:
++            log("\(dashboard) → SN 校验通过，跳页命令已关闭（对照实验：不发 0x20480/0x20490）")
++        default:
++            // 不补这一条，仪表会一直停在车机页不跳走。
++            try socket.write(TailingProtocol.control(0x20480, payload: try TailingProtocol.json(["page": 1])))
++            log("\(dashboard) → SN 校验通过并跳到投屏页（0x20480 page:1）")
++        }
 +    }
 +
 +    /// v19：仪表主动发 0x10450 时才回，且回什么由 `timeSyncMode` 决定。
