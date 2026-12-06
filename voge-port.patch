@@ -802,7 +802,7 @@ index b1934c0..9ae2007 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..03ac693 100644
+index e20cdee..67e8ecf 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -958,8 +958,8 @@ index e20cdee..03ac693 100644
          navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
          navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
          locationManager.delegate = self
-+        // v18：按键来源探针（蓝牙 HID / 系统音量 / 系统媒体键），只记录不注入。
-+        KeyProbe.shared.start { [weak self] in self?.log($0) }
++        // v24：按键映射整体取消，系统层探针（蓝牙 HID / 音量轮询 / 媒体键）不再启动。
++        // 实车日志证明仪表压根不往手机发按键包，探针只会白占资源、刷日志。
          heading.font = .systemFont(ofSize: 32, weight: .bold)
          heading.numberOfLines = 0
  
@@ -1106,7 +1106,7 @@ index e20cdee..03ac693 100644
 +                    rows.append(.control(CWL("仪表校时"), icon: ("clock.badge.exclamationmark", .systemBlue), vogeTimeSyncModeControl))
 +                    rows.append(.info(CWL("当前策略"), selectedVogeTimeSyncMode.title))
 +                    rows.append(.info(CWL("说明"), CWL("24 款（咕咕行固件）收到 JSON 时间包会被写成 2022 年，v20 起「自动」对它改用「原包回显」：照仪表请求的结构回定长二进制，原包里带有效日期就原样回显，一个字都不改。想对比其它口径可切「毫秒·点分 / 毫秒·冒号 / 秒级 / 不回」。25/26 款「自动」保持原样。")))
-+                    rows.append(.info(CWL("按键探针"), CWL("v20 在协议层加了三处探针：控制通道 0x10350（无极/极核同族按键命令）、辅助通道 0x0020 触摸、24 款 RV 通道 0x0020 屏幕事件。日志里搜「协议按键探针」看码型，确认后再接 CarPlay 按键。")))
++                    rows.append(.info(CWL("车把按键"), CWL("已取消：实车日志里仪表全程没有下发任何按键包（0x10350、0x0020 均未出现），协议层与系统层探针都已撤掉，不再影响投屏。")))
 +                }
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
@@ -1309,10 +1309,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..9c5df11
+index 0000000..b6dbd47
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1381 @@
+@@ -0,0 +1,1283 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1814,10 +1814,9 @@ index 0000000..9c5df11
 +            log("\(dashboard) 仪表打开 RV 通道")
 +
 +        case Command.buttonEvent:
-+            // v20：协议层按键探针。先只记录 + 回空 ACK，确认无极四键是不是走这条；
-+            // 确认后直接把 parseButtonEvent 的结果接到 NativeReceiver.press(control:)，不用再猜系统音量。
++            // v24：按键映射已取消（实车两轮日志证明仪表根本不发按键包）。
++            // 只保留协议要求的 ACK，防止仪表把这条当未完成累积；不再解析、不再刷探针日志。
 +            try reply(socket, request.command, payload: Data())
-+            logProbeButton(request.payload, source: "控制通道 0x10350")
 +
 +        case Command.queryTime:
 +            // v19：只被动应答，且应答口径按车型/用户选择走。24 款默认一个字都不给。
@@ -1867,97 +1866,6 @@ index 0000000..9c5df11
 +    }
 +
 +    /// 未知命令的十六进制预览：最长 256 字节（v18 加长，按键/触控包都很短，长包才需要截断）。
-+    /// v20：控制通道 0x10350 的载荷解析。
-+    /// 已知两种编码（同极核固件）：JSON `{"code":…,"type":…}`，或小端两个 uint16（code、type）。
-+    /// 只记录不注入——先确认无极到底发不发这条、发的是什么码，再决定怎么映射 HID。
-+    private func logProbeButton(_ payload: Data, source: String) {
-+        var body = payload
-+        while body.last == 0 { body.removeLast() }
-+        guard !body.isEmpty else {
-+            log("\(dashboard) 【协议按键探针】\(source)：空载荷（可能是按下/抬起的占位帧）")
-+            return
-+        }
-+        if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
-+            let code = Self.intValue(object["code"] ?? object["btnCode"] ?? object["key"] ?? object["keyCode"])
-+            let type = Self.intValue(object["type"] ?? object["event"] ?? object["eventType"]) ?? 2
-+            log("\(dashboard) 【协议按键探针】\(source)：JSON code=\(code.map { String(format: "0x%04X", $0) } ?? "?")（\(code.map(Self.buttonName) ?? "-")） type=\(type)（\(Self.buttonEventName(type))）原文=\(String(decoding: body.prefix(120), as: UTF8.self))")
-+            return
-+        }
-+        if payload.count >= 4 {
-+            let code = Int(payload.uint16LE(0))
-+            let type = Int(payload.uint16LE(2))
-+            log("\(dashboard) 【协议按键探针】\(source)：二进制 code=0x\(String(format: "%04X", code))（\(Self.buttonName(code))） type=\(type)（\(Self.buttonEventName(type))） hex=\(Self.hexPreview(payload))")
-+        } else if payload.count == 2 {
-+            let code = Int(payload.uint16LE(0))
-+            log("\(dashboard) 【协议按键探针】\(source)：二进制 code=0x\(String(format: "%04X", code))（\(Self.buttonName(code))） 单击")
-+        } else {
-+            log("\(dashboard) 【协议按键探针】\(source)：未识别 \(payload.count) 字节 hex=\(Self.hexPreview(payload))")
-+        }
-+    }
-+
-+    /// v20：辅助通道 0x20 触摸载荷 `type/x/y/slot`（uint16 小端，可能带 8 字节头）。
-+    private func logProbeTouch(_ payload: Data) {
-+        guard payload.count >= 8 else {
-+            log("\(dashboard) 【协议按键探针】辅助通道 0x0020：\(payload.count) 字节 hex=\(Self.hexPreview(payload))")
-+            return
-+        }
-+        for base in [0, 8] where payload.count >= base + 8 {
-+            let type = Int(payload.uint16LE(base))
-+            let x = Int(payload.uint16LE(base + 2))
-+            let y = Int(payload.uint16LE(base + 4))
-+            let slot = Int(payload.uint16LE(base + 6))
-+            guard (0...4).contains(type), x <= 2048, y <= 1024 else { continue }
-+            log("\(dashboard) 【协议按键探针】辅助通道触摸：type=\(type) x=\(x) y=\(y) slot=\(slot)（偏移 \(base)）")
-+            return
-+        }
-+        log("\(dashboard) 【协议按键探针】辅助通道 0x0020：\(payload.count) 字节未按触摸解析 hex=\(Self.hexPreview(payload))")
-+    }
-+
-+    private static func intValue(_ any: Any?) -> Int? {
-+        if let value = any as? Int { return value }
-+        if let value = any as? NSNumber { return value.intValue }
-+        if let text = any as? String { return Int(text) ?? Int(text, radix: 16) }
-+        return nil
-+    }
-+
-+    /// 按键码名。数值取自上游 1.0.10 `ZeehoInput.swift` 的 `ZeehoButtonCode`
-+    /// （极核车机固件 `cf_easyconnect` 反汇编整理，同属易连 PXC 家族），无极是否同码待实车验证。
-+    private static func buttonName(_ code: Int) -> String {
-+        switch code {
-+        case 0x1010: return "语音对讲"
-+        case 0x1020: return "导航"
-+        case 0x1030: return "语音助手"
-+        case 0x1040: return "播放/暂停"
-+        case 0x1041: return "下一曲"
-+        case 0x1042: return "上一曲"
-+        case 0x1050: return "音量+"
-+        case 0x1051: return "音量-"
-+        case 0x1070: return "模式"
-+        case 0x1080: return "应用切前台"
-+        case 0x1090: return "应用切后台"
-+        case 0x1103: return "方向左"
-+        case 0x1104: return "方向右"
-+        case 0x1105: return "方向上"
-+        case 0x1106: return "方向下"
-+        case 0x1107: return "方向确认"
-+        case 0x1300: return "接听/挂断"
-+        case 0x2010: return "主页"
-+        case 0x2012: return "返回"
-+        default: return "未知码"
-+        }
-+    }
-+
-+    private static func buttonEventName(_ type: Int) -> String {
-+        switch type {
-+        case 0: return "抬起"
-+        case 1: return "按下"
-+        case 2: return "单击"
-+        case 3: return "双击"
-+        case 4: return "长按"
-+        default: return "type \(type)"
-+        }
-+    }
-+
 +    private static func hexPreview(_ data: Data) -> String {
 +        guard !data.isEmpty else { return "-" }
 +        let slice = data.prefix(256)
@@ -2457,12 +2365,8 @@ index 0000000..9c5df11
 +            startTimeSyncWindow("画面开流后")
 +
 +        case Command.touchEvent:
-+            // v20：辅助通道 0x20。极核那套是 8 字节 `type/x/y/slot` 小端 uint16（个别固件带 8 字节头）。
++            // v24：按键映射取消，只保留协议 ACK。触摸事件如果将来要做，单独开一个开关再接 CarPlayInfo.touchReport。
 +            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
-+            logProbeTouch(request.payload)
-+            if request.payload.count > 0, request.payload.count <= 8 {
-+                log(String(format: "\(dashboard) 【协议按键探针】辅助通道 0x0020 短载荷，疑似实体键：%@", Self.hexPreview(request.payload)))
-+            }
 +
 +        case Command.dataNext:
 +            // 10920 才是拉帧通道，这里收到按协议忽略。
@@ -2541,10 +2445,8 @@ index 0000000..9c5df11
 +            startTimeSyncWindow("RV 通道开流后")
 +
 +        case RvCommand.screenEvent:
-+            // v20：24 款这条就是触碰/按键事件（0x20）。以前直接 break 掉，等于把车把按键全丢了。
-+            // 先只记录不改协议行为；确认码型后再接 HID。
-+            log("\(dashboard) 【协议按键探针】RV 通道 0x0020 屏幕事件 \(request.payload.count) 字节 hex=\(Self.hexPreview(request.payload))")
-+            logProbeTouch(request.payload)
++            // v24：按键映射取消，回到原协议行为——这条直接丢掉，不回包。
++            break
 +
 +        case RvCommand.extend, RvCommand.execShell:
 +            try socket.write(TailingProtocol.auxiliary(RvCommand.unSupport, token: request.token, payload: Data()))
