@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..5aa9321 100644
+index c8fcf80..8928b82 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -309,14 +309,16 @@ index c8fcf80..5aa9321 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -374,13 +498,17 @@ final class CfmotoOutput {
+@@ -374,13 +498,18 @@ final class CfmotoOutput {
          }
  
          private func encode(_ image: CVPixelBuffer, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
+-            autoreleasepool {
 +            sourceSizeLock.lock()
 +            capturedSourceSize = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
 +            sourceSizeLock.unlock()
-             autoreleasepool {
++            // 加了前置语句后必须显式 return，隐式返回表达式只对单表达式函数有效。
++            return autoreleasepool {
                  do {
                      if encoder == nil {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
@@ -328,7 +330,7 @@ index c8fcf80..5aa9321 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +539,17 @@ final class CfmotoOutput {
+@@ -411,6 +540,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -346,7 +348,7 @@ index c8fcf80..5aa9321 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +568,43 @@ final class CfmotoOutput {
+@@ -429,20 +569,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
