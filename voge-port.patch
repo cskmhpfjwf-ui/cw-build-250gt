@@ -802,7 +802,7 @@ index b1934c0..9ae2007 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..1ffdcc8 100644
+index e20cdee..cf2ba09 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1105,7 +1105,7 @@ index e20cdee..1ffdcc8 100644
 +                    rows.append(.info(CWL("说明"), CWL("仪表 0x0010 报的码率高于上限时按上限编码。250GT 花屏、卡顿先降到 1.5 Mbit/s 试；画面偏糊再往上调。")))
 +                    rows.append(.control(CWL("仪表校时"), icon: ("clock.badge.exclamationmark", .systemBlue), vogeTimeSyncModeControl))
 +                    rows.append(.info(CWL("当前策略"), selectedVogeTimeSyncMode.title))
-+                    rows.append(.info(CWL("说明"), CWL("24 款（咕咕行固件）收到毫秒时间包会被写成 2022 年。v25 起「自动」对它改成「完全静默」：连空 ACK 都不发，一个字节都不给。怀疑是 32 位秒溢出可切「秒级」试；想看回显行为可切「原包回显」。25/26 款「自动」保持毫秒·冒号。")))
++                    rows.append(.info(CWL("说明"), CWL("v26：「自动」= 完全静默，无极全系都不回校时包（连空 ACK 都不发），仪表 RTC 一个字节都不会被碰。原因：24 款实车被选成 25/26 款档案时 legacyRV=false，会按毫秒 JSON 写时间，仪表就被写成 2022。要写时间必须手动切具体档位。")))
 +                    rows.append(.info(CWL("车把按键"), CWL("已取消：实车日志里仪表全程没有下发任何按键包（0x10350、0x0020 均未出现），协议层与系统层探针都已撤掉，不再影响投屏。")))
 +                }
                  if profile.transport == .erya {
@@ -1309,10 +1309,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..231c0c4
+index 0000000..0a729be
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1336 @@
+@@ -0,0 +1,1339 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1552,7 +1552,7 @@ index 0000000..231c0c4
 +            for (port, server) in listeners {
 +                DispatchQueue.global(qos: .userInitiated).async { [self] in accept(server, port: port) }
 +            }
-+            log("\(dashboard) 仪表校时策略=\(effectiveTimeSyncMode.title)（24 款固件会把毫秒时间包写成 2022，v25 起默认零回包）")
++            log("\(dashboard) 仪表校时策略=\(effectiveTimeSyncMode.title)（v26：无极全系默认零回包，24 款毫秒包会写成 2022；要写时间请手动选档）")
 +            log("\(dashboard) 已监听 \(localIP):\(Port.control)/\(Port.media)/\(Port.video)（PXC）+ \(Port.rvControl)/\(Port.rvData)（旧 RV\(legacyRV ? "，24 款优先" : "")），开始敲仪表 \(target):\(Port.probe) 唤醒（仪表在「手机互联」页等敲门）")
 +            DispatchQueue.global(qos: .userInitiated).async { [self] in probeLoop(target: target) }
 +
@@ -2066,9 +2066,12 @@ index 0000000..231c0c4
 +    /// auto：24 款（咕咕行固件 / 旧 RV 通道）走原包回显，25/26 款维持 v17 的毫秒 + 冒号口径。
 +    private var effectiveTimeSyncMode: VogeTimeSyncMode {
 +        guard timeSyncMode == .auto else { return timeSyncMode }
-+        // v25：24 款 auto 改成「一个字节都不回」。之前 v20 起的原包回显仍会把心跳/时间包写进去，
-+        // 万一固件是按定长结构解，回什么都等于授权它改 RTC，所以先彻底断掉这条路径。
-+        return legacyRV ? .ignore : .millisecondsColon
++        // v26：无极**全系**默认零回包。根因来自实车日志：24 款实车（HUID 0420240402001113，
++        // 800×480 面板）在设置里被选成了「2025/26 款」档案，legacyRV=false，
++        // 于是 auto 走了毫秒 JSON，每次连接都把 RTC 写成 2022——用户看到的"24 款始终重置"就是这个。
++        // 车型档案靠人肉选，靠不住；仪表自己走时最准，所以我们一个字节都不写。
++        // 要写时间必须手动切到具体档位，事故范围就只剩那一次实验。
++        return .ignore
 +    }
 +
 +    /// v25：记录本会话最后一次对时回包的口径，`close()` 时汇总输出。
