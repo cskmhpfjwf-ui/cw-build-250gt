@@ -1346,10 +1346,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..26578b1
+index 0000000..18bd061
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1382 @@
+@@ -0,0 +1,1431 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1539,6 +1539,14 @@ index 0000000..26578b1
 +    /// 卡死看门狗：上一次心跳看到的拉帧计数与连续无拉帧次数。
 +    private var lastSeenPollGeneration = -1
 +    private var stalledHeartbeats = 0
++    // v33：压测指标。验收口径——首帧 ≤3 秒、单次会话断流 0 次、定格救场 ≤1 次、
++    // 平均帧率 ≥28 fps、平均码率 ≥4 Mbit/s。
++    private let sessionStartedAt = Date()
++    private var firstFrameAt: Date?
++    private var bytesSentTotal = 0
++    private var emptyPollRescues = 0
++    private var streamBreaks = 0
++    private var freezes = 0
 +    /// 每来一次 0x0072 加一；`answeredThrough` 记录已回帧到哪一次，用于空回看门狗。
 +    private var pollGeneration = 0
 +    private var answeredThrough = 0
@@ -1762,6 +1770,12 @@ index 0000000..26578b1
 +                            log("\(dashboard) TCP\(port) 已断开")
 +                        } else {
 +                            log("\(dashboard) TCP\(port) 链路中断：\(error.localizedDescription)")
++                            // v33：媒体口（10920 图像 / 10921 辅助）真断掉才算一次断流，控制口抖动不算。
++                            if port != Port.control {
++                                condition.lock()
++                                if !closed { streamBreaks += 1 }
++                                condition.unlock()
++                            }
 +                        }
 +                        // 5.9：控制口（10921/10920/10711）断开时，只要媒体口还在推流就保持会话，
 +                        // 不把整条链路拆掉重连 —— 否则一次控制口抖动就换来两分钟黑屏。
@@ -2014,6 +2028,34 @@ index 0000000..26578b1
 +            log("\(dashboard) → SN 校验通过并跳到投屏页（0x20480 page:1）")
 +        }
 +    }
++
++    /// v33：会话结束时把压测指标打一行，便于按验收口径直接判读。
++    private func reportMetrics() {
++        condition.lock()
++        let start = sessionStartedAt
++        let first = firstFrameAt
++        let frames = framesSent
++        let bytes = bytesSentTotal
++        let rescues = emptyPollRescues
++        let breaks = streamBreaks
++        let froze = freezes
++        condition.unlock()
++        let now = Date()
++        let sinceStart = now.timeIntervalSince(start)
++        guard let first else {
++            log("\(dashboard) 【压测指标】本会话未送出任何帧：从建会话到结束 \(String(format: "%.1f", sinceStart)) 秒，断流 \(breaks) 次，首帧未达成")
++            return
++        }
++        let startup = first.timeIntervalSince(start)
++        let streaming = max(now.timeIntervalSince(first), 0.5)
++        let fps = Double(frames) / streaming
++        let mbps = Double(bytes) * 8 / streaming / 1_000_000
++        log("\(dashboard) 【压测指标】首帧 \(String(format: "%.1f", startup)) 秒（目标 ≤3.0，\(startup <= 3 ? "达标" : "超标")）｜"
++            + "平均 \(String(format: "%.1f", fps)) fps（目标 ≥28，\(fps >= 28 ? "达标" : "偏低")）｜"
++            + "平均 \(String(format: "%.2f", mbps)) Mbit/s（目标 ≥4，\(mbps >= 4 ? "达标" : "偏低")）｜"
++            + "断流 \(breaks) 次（目标 0，\(breaks == 0 ? "达标" : "异常")）｜"
++            + "定格救场 \(froze) 次（目标 ≤1，\(froze <= 1 ? "达标" : "超标")）｜"
++            + "空档补帧 \(rescues) 次｜共 \(frames) 帧 / \(String(format: "%.1f", Double(bytes) / 1_048_576)) MB / \(String(format: "%.0f", streaming)) 秒")
 +
 +    /// v19：仪表主动发 0x10450 时才回，且回什么由 `timeSyncMode` 决定。
 +    ///
@@ -2385,6 +2427,7 @@ index 0000000..26578b1
 +            let giveUp = stalled >= 22
 +            self.condition.unlock()
 +            if stalled == 4 {
++                condition.lock(); freezes += 1; condition.unlock()
 +                // v16：8 秒没新拉帧就先要关键帧（1.0.9 里「等待仪表逐帧请求」同思路），
 +                // 不等 20 秒，画面定格的恢复时间缩短一半以上。
 +                self.onNeedKeyframe?()
@@ -2635,6 +2678,9 @@ index 0000000..26578b1
 +                self.condition.lock()
 +                self.answeredThrough = max(self.answeredThrough, generation)
 +                self.condition.unlock()
++                self.condition.lock()
++                self.emptyPollRescues += 1
++                self.condition.unlock()
 +                self.log("\(self.dashboard) 拉帧空档，已重发上一帧 \(fallback.count) 字节保活")
 +            } catch {
 +                self.fail(error)
@@ -2669,6 +2715,8 @@ index 0000000..26578b1
 +        lastPayload = accessUnit
 +        answeredThrough = max(answeredThrough, generation)
 +        framesSent += 1
++        if firstFrameAt == nil { firstFrameAt = Date() }
++        bytesSentTotal += accessUnit.count
 +        let count = framesSent
 +        condition.unlock()
 +        if count <= 5 || count % 300 == 0 {
@@ -2730,6 +2778,7 @@ index 0000000..26578b1
 +        // v25：退出前留一条对时汇总。如果这里显示"0 次请求 / 未回包"而仪表照样变 2022，
 +        // 就说明问题不在我们的 0x10451，而是仪表/Tbox 自己在这条第三方连接上重置了 RTC。
 +        log("\(dashboard) 会话结束对时汇总：收到校时请求 \(timeRequests) 次，最后一次回包 = \(lastTimeReply ?? "未回包")")
++        reportMetrics()
 +    }
 +}
 diff --git a/App/WiFiPresetStore.swift b/App/WiFiPresetStore.swift
