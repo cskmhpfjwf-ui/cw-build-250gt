@@ -802,7 +802,7 @@ index b1934c0..9ae2007 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..cf2ba09 100644
+index e20cdee..b31ce81 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1105,7 +1105,7 @@ index e20cdee..cf2ba09 100644
 +                    rows.append(.info(CWL("说明"), CWL("仪表 0x0010 报的码率高于上限时按上限编码。250GT 花屏、卡顿先降到 1.5 Mbit/s 试；画面偏糊再往上调。")))
 +                    rows.append(.control(CWL("仪表校时"), icon: ("clock.badge.exclamationmark", .systemBlue), vogeTimeSyncModeControl))
 +                    rows.append(.info(CWL("当前策略"), selectedVogeTimeSyncMode.title))
-+                    rows.append(.info(CWL("说明"), CWL("v26：「自动」= 完全静默，无极全系都不回校时包（连空 ACK 都不发），仪表 RTC 一个字节都不会被碰。原因：24 款实车被选成 25/26 款档案时 legacyRV=false，会按毫秒 JSON 写时间，仪表就被写成 2022。要写时间必须手动切具体档位。")))
++                    rows.append(.info(CWL("说明"), CWL("v27：「自动」= 官方三字段（time/currentTime/currentTimeZone，毫秒，不带 dateTime），照官方 Android SDK 原样回。24 款曾因带 dateTime 的格式被写成 2022；实测「完全静默」也救不回来，说明 Tbox 在会话结束时会把手机时间落盘。仍不对就依次试「毫秒·点分 / 秒级 / 原包回显」。")))
 +                    rows.append(.info(CWL("车把按键"), CWL("已取消：实车日志里仪表全程没有下发任何按键包（0x10350、0x0020 均未出现），协议层与系统层探针都已撤掉，不再影响投屏。")))
 +                }
                  if profile.transport == .erya {
@@ -1309,10 +1309,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..0a729be
+index 0000000..1129c24
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1339 @@
+@@ -0,0 +1,1351 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1340,6 +1340,10 @@ index 0000000..0a729be
 +    /// v25：一个字节都不回。连 0x10451 空包都不发，仪表收不到任何"时间"语义，
 +    /// RTC 完全由它自己走。用来判定 24 款的 2022 到底是不是我们写坏的。
 +    case ignore = 6
++    /// v27：照官方 Android SDK（`TailingConnection.java` 的 0x10450 分支）原样回：
++    /// 只有 `time` / `currentTime` / `currentTimeZone` 三个字段，毫秒，**不带 dateTime**。
++    /// 官方 App 在咕咕行仪表上时间是对的，所以这一档最可能是 24 款真正认的口径。
++    case millisecondsBare = 7
 +
 +    var title: String {
 +        switch self {
@@ -1350,6 +1354,7 @@ index 0000000..0a729be
 +        case .seconds: return CWL("秒级（老固件）")
 +        case .echoPackage: return CWL("原包回显（24 款）")
 +        case .ignore: return CWL("完全静默（零回包）")
++        case .millisecondsBare: return CWL("毫秒 · 官方三字段")
 +        }
 +    }
 +}
@@ -1552,7 +1557,7 @@ index 0000000..0a729be
 +            for (port, server) in listeners {
 +                DispatchQueue.global(qos: .userInitiated).async { [self] in accept(server, port: port) }
 +            }
-+            log("\(dashboard) 仪表校时策略=\(effectiveTimeSyncMode.title)（v26：无极全系默认零回包，24 款毫秒包会写成 2022；要写时间请手动选档）")
++            log("\(dashboard) 仪表校时策略=\(effectiveTimeSyncMode.title)（v27：默认按官方 Android 口径回毫秒三字段，不带 dateTime；零回包等其它档仍可切）")
 +            log("\(dashboard) 已监听 \(localIP):\(Port.control)/\(Port.media)/\(Port.video)（PXC）+ \(Port.rvControl)/\(Port.rvData)（旧 RV\(legacyRV ? "，24 款优先" : "")），开始敲仪表 \(target):\(Port.probe) 唤醒（仪表在「手机互联」页等敲门）")
 +            DispatchQueue.global(qos: .userInitiated).async { [self] in probeLoop(target: target) }
 +
@@ -1999,6 +2004,14 @@ index 0000000..0a729be
 +                "currentTimeZone": zone.identifier,
 +                "dateTime": formatter.string(from: now)
 +            ]
++        case .millisecondsBare:
++            // 官方 Android SDK 原文：time = System.currentTimeMillis()，
++            // currentTime = time + offset，无 dateTime。
++            payload = [
++                "time": utcMilliseconds,
++                "currentTime": utcMilliseconds + offsetSeconds * 1000,
++                "currentTimeZone": zone.identifier
++            ]
 +        case .seconds:
 +            // 老固件把 time 当秒处理；给毫秒（1796521873487）在 32 位里必然溢出，
 +            // 固件解析失败就落到默认的 2022-01-01——这正是 24 款的症状。
@@ -2066,12 +2079,11 @@ index 0000000..0a729be
 +    /// auto：24 款（咕咕行固件 / 旧 RV 通道）走原包回显，25/26 款维持 v17 的毫秒 + 冒号口径。
 +    private var effectiveTimeSyncMode: VogeTimeSyncMode {
 +        guard timeSyncMode == .auto else { return timeSyncMode }
-+        // v26：无极**全系**默认零回包。根因来自实车日志：24 款实车（HUID 0420240402001113，
-+        // 800×480 面板）在设置里被选成了「2025/26 款」档案，legacyRV=false，
-+        // 于是 auto 走了毫秒 JSON，每次连接都把 RTC 写成 2022——用户看到的"24 款始终重置"就是这个。
-+        // 车型档案靠人肉选，靠不住；仪表自己走时最准，所以我们一个字节都不写。
-+        // 要写时间必须手动切到具体档位，事故范围就只剩那一次实验。
-+        return .ignore
++        // v27：实车证明「零回包」也救不回来（v26 日志：1 次请求、0 字节回、退出照样 2022）。
++        // 说明 24 款的 Tbox 在会话结束时会把「手机给的时间」落盘，我们不给就等于落默认值 2022。
++        // 于是改回官方口径：照 Android SDK 的 0x10450 分支，只回三个字段、毫秒、不带 dateTime。
++        // 之前失败的两版都带了 dateTime 字符串（dd:MM:yyyy / dd.MM.yyyy），很可能就是它解析失败。
++        return .millisecondsBare
 +    }
 +
 +    /// v25：记录本会话最后一次对时回包的口径，`close()` 时汇总输出。
