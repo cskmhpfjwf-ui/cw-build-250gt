@@ -802,7 +802,7 @@ index b1934c0..9ae2007 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..19e7b7a 100644
+index e20cdee..03ac693 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1095,7 +1095,7 @@ index e20cdee..19e7b7a 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +3704,14 @@ extension ReceiverViewController {
+@@ -3551,6 +3704,15 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -1105,12 +1105,13 @@ index e20cdee..19e7b7a 100644
 +                    rows.append(.info(CWL("说明"), CWL("仪表 0x0010 报的码率高于上限时按上限编码。250GT 花屏、卡顿先降到 1.5 Mbit/s 试；画面偏糊再往上调。")))
 +                    rows.append(.control(CWL("仪表校时"), icon: ("clock.badge.exclamationmark", .systemBlue), vogeTimeSyncModeControl))
 +                    rows.append(.info(CWL("当前策略"), selectedVogeTimeSyncMode.title))
-+                    rows.append(.info(CWL("说明"), CWL("24 款（咕咕行固件）收到时间包会被写成 2022 年，默认「自动」对它只回空包、不写时间，仪表自己走时。要试 24 款到底认哪种口径，就切「毫秒·点分 / 毫秒·冒号 / 秒级」再上车看仪表时间。25/26 款「自动」保持原样。")))
++                    rows.append(.info(CWL("说明"), CWL("24 款（咕咕行固件）收到 JSON 时间包会被写成 2022 年，v20 起「自动」对它改用「原包回显」：照仪表请求的结构回定长二进制，原包里带有效日期就原样回显，一个字都不改。想对比其它口径可切「毫秒·点分 / 毫秒·冒号 / 秒级 / 不回」。25/26 款「自动」保持原样。")))
++                    rows.append(.info(CWL("按键探针"), CWL("v20 在协议层加了三处探针：控制通道 0x10350（无极/极核同族按键命令）、辅助通道 0x0020 触摸、24 款 RV 通道 0x0020 屏幕事件。日志里搜「协议按键探针」看码型，确认后再接 CarPlay 按键。")))
 +                }
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3922,8 +4083,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4084,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -1145,7 +1146,7 @@ index e20cdee..19e7b7a 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4314,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4315,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
@@ -1308,10 +1309,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..4a956c8
+index 0000000..e59ba0c
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1167 @@
+@@ -0,0 +1,1332 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1332,6 +1333,10 @@ index 0000000..4a956c8
 +    case millisecondsColon = 3
 +    /// 老固件口径：`time` 当秒（不带 dateTime），与 Tailing / Zeeho 老实现一致。
 +    case seconds = 4
++    /// v20：不发明 JSON，照原请求的结构回一个定长二进制包，时间串写在第 16 字节起的 29 字节里；
++    /// 原包里已经带有效日期就直接回显，一个字都不改（抄自上游 1.0.10 的 travelClockReply）。
++    /// 24 款咕咕行固件最认这个口径。
++    case echoPackage = 5
 +
 +    var title: String {
 +        switch self {
@@ -1340,6 +1345,7 @@ index 0000000..4a956c8
 +        case .millisecondsDot: return CWL("毫秒 · 点分日期")
 +        case .millisecondsColon: return CWL("毫秒 · 冒号日期")
 +        case .seconds: return CWL("秒级（老固件）")
++        case .echoPackage: return CWL("原包回显（24 款）")
 +        }
 +    }
 +}
@@ -1399,6 +1405,8 @@ index 0000000..4a956c8
 +        static let clientInfo: UInt32 = 0x10010
 +        static let checkSN: UInt32 = 0x103E0
 +        static let queryTime: UInt32 = 0x10450
++        /// v20：极核/亿连同族固件把车把按键放在控制通道这条命令上（载荷 JSON 或小端 uint16 对）。
++        static let buttonEvent: UInt32 = 0x10350
 +        static let authHuid: UInt32 = 0x30010
 +        static let mirrorStart: UInt32 = 0x30020
 +        static let heartbeat: UInt32 = 0x70000000
@@ -1410,6 +1418,8 @@ index 0000000..4a956c8
 +        static let mediaHeartbeat: UInt16 = 0x0040
 +        static let dataStart: UInt16 = 0x0070
 +        static let dataNext: UInt16 = 0x0072
++        /// v20：辅助通道的触摸/按键事件（仪表屏被按、或部分固件把实体键也塞在这里）。
++        static let touchEvent: UInt16 = 0x0020
 +    }
 +
 +    private let localIP: String
@@ -1774,6 +1784,12 @@ index 0000000..4a956c8
 +            // 仪表准备开 RV 通道，不回。
 +            log("\(dashboard) 仪表打开 RV 通道")
 +
++        case Command.buttonEvent:
++            // v20：协议层按键探针。先只记录 + 回空 ACK，确认无极四键是不是走这条；
++            // 确认后直接把 parseButtonEvent 的结果接到 NativeReceiver.press(control:)，不用再猜系统音量。
++            try reply(socket, request.command, payload: Data())
++            logProbeButton(request.payload, source: "控制通道 0x10350")
++
 +        case Command.queryTime:
 +            // v19：只被动应答，且应答口径按车型/用户选择走。24 款默认一个字都不给。
 +            condition.lock()
@@ -1822,6 +1838,97 @@ index 0000000..4a956c8
 +    }
 +
 +    /// 未知命令的十六进制预览：最长 256 字节（v18 加长，按键/触控包都很短，长包才需要截断）。
++    /// v20：控制通道 0x10350 的载荷解析。
++    /// 已知两种编码（同极核固件）：JSON `{"code":…,"type":…}`，或小端两个 uint16（code、type）。
++    /// 只记录不注入——先确认无极到底发不发这条、发的是什么码，再决定怎么映射 HID。
++    private func logProbeButton(_ payload: Data, source: String) {
++        var body = payload
++        while body.last == 0 { body.removeLast() }
++        guard !body.isEmpty else {
++            log("\(dashboard) 【协议按键探针】\(source)：空载荷（可能是按下/抬起的占位帧）")
++            return
++        }
++        if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
++            let code = Self.intValue(object["code"] ?? object["btnCode"] ?? object["key"] ?? object["keyCode"])
++            let type = Self.intValue(object["type"] ?? object["event"] ?? object["eventType"]) ?? 2
++            log("\(dashboard) 【协议按键探针】\(source)：JSON code=\(code.map { String(format: "0x%04X", $0) } ?? "?")（\(code.map(Self.buttonName) ?? "-")） type=\(type)（\(Self.buttonEventName(type))）原文=\(String(decoding: body.prefix(120), as: UTF8.self))")
++            return
++        }
++        if payload.count >= 4 {
++            let code = Int(payload.uint16LE(0))
++            let type = Int(payload.uint16LE(2))
++            log("\(dashboard) 【协议按键探针】\(source)：二进制 code=0x\(String(format: "%04X", code))（\(Self.buttonName(code))） type=\(type)（\(Self.buttonEventName(type))） hex=\(Self.hexPreview(payload))")
++        } else if payload.count == 2 {
++            let code = Int(payload.uint16LE(0))
++            log("\(dashboard) 【协议按键探针】\(source)：二进制 code=0x\(String(format: "%04X", code))（\(Self.buttonName(code))） 单击")
++        } else {
++            log("\(dashboard) 【协议按键探针】\(source)：未识别 \(payload.count) 字节 hex=\(Self.hexPreview(payload))")
++        }
++    }
++
++    /// v20：辅助通道 0x20 触摸载荷 `type/x/y/slot`（uint16 小端，可能带 8 字节头）。
++    private func logProbeTouch(_ payload: Data) {
++        guard payload.count >= 8 else {
++            log("\(dashboard) 【协议按键探针】辅助通道 0x0020：\(payload.count) 字节 hex=\(Self.hexPreview(payload))")
++            return
++        }
++        for base in [0, 8] where payload.count >= base + 8 {
++            let type = Int(payload.uint16LE(base))
++            let x = Int(payload.uint16LE(base + 2))
++            let y = Int(payload.uint16LE(base + 4))
++            let slot = Int(payload.uint16LE(base + 6))
++            guard (0...4).contains(type), x <= 2048, y <= 1024 else { continue }
++            log("\(dashboard) 【协议按键探针】辅助通道触摸：type=\(type) x=\(x) y=\(y) slot=\(slot)（偏移 \(base)）")
++            return
++        }
++        log("\(dashboard) 【协议按键探针】辅助通道 0x0020：\(payload.count) 字节未按触摸解析 hex=\(Self.hexPreview(payload))")
++    }
++
++    private static func intValue(_ any: Any?) -> Int? {
++        if let value = any as? Int { return value }
++        if let value = any as? NSNumber { return value.intValue }
++        if let text = any as? String { return Int(text) ?? Int(text, radix: 16) }
++        return nil
++    }
++
++    /// 按键码名。数值取自上游 1.0.10 `ZeehoInput.swift` 的 `ZeehoButtonCode`
++    /// （极核车机固件 `cf_easyconnect` 反汇编整理，同属易连 PXC 家族），无极是否同码待实车验证。
++    private static func buttonName(_ code: Int) -> String {
++        switch code {
++        case 0x1010: return "语音对讲"
++        case 0x1020: return "导航"
++        case 0x1030: return "语音助手"
++        case 0x1040: return "播放/暂停"
++        case 0x1041: return "下一曲"
++        case 0x1042: return "上一曲"
++        case 0x1050: return "音量+"
++        case 0x1051: return "音量-"
++        case 0x1070: return "模式"
++        case 0x1080: return "应用切前台"
++        case 0x1090: return "应用切后台"
++        case 0x1103: return "方向左"
++        case 0x1104: return "方向右"
++        case 0x1105: return "方向上"
++        case 0x1106: return "方向下"
++        case 0x1107: return "方向确认"
++        case 0x1300: return "接听/挂断"
++        case 0x2010: return "主页"
++        case 0x2012: return "返回"
++        default: return "未知码"
++        }
++    }
++
++    private static func buttonEventName(_ type: Int) -> String {
++        switch type {
++        case 0: return "抬起"
++        case 1: return "按下"
++        case 2: return "单击"
++        case 3: return "双击"
++        case 4: return "长按"
++        default: return "type \(type)"
++        }
++    }
++
 +    private static func hexPreview(_ data: Data) -> String {
 +        guard !data.isEmpty else { return "-" }
 +        let slice = data.prefix(256)
@@ -1902,6 +2009,11 @@ index 0000000..4a956c8
 +        let requestText = String(data: request.payload, encoding: .utf8) ?? ""
 +        log("\(dashboard) 收到仪表校时请求 0x\(String(format: "%08x", request.command))（\(request.payload.count) 字节）策略=\(mode.title) 请求原文=\(requestText.isEmpty ? "(空)" : String(requestText.prefix(200)))")
 +
++        if mode == .echoPackage {
++            try echoClockReply(socket, request: request)
++            return
++        }
++
 +        guard mode != .silent else {
 +            try reply(socket, request.command, payload: Data())
 +            log("\(dashboard) 对时：已回空包 ACK（0x\(String(format: "%08x", request.command &+ 1))），不写仪表时间，仪表自行走时")
@@ -1919,7 +2031,7 @@ index 0000000..4a956c8
 +
 +        var payload: [String: Any]
 +        switch mode {
-+        case .auto, .silent:
++        case .auto, .silent, .echoPackage:
 +            payload = [:]   // 已经在上面 return，这里仅为穷举
 +        case .millisecondsDot, .millisecondsColon:
 +            formatter.dateFormat = mode == .millisecondsDot ? "dd.MM.yyyy HH:mm:ss:SSS" : "dd:MM:yyyy HH:mm:ss:SSS"
@@ -1943,10 +2055,53 @@ index 0000000..4a956c8
 +        log("\(dashboard) 对时下发 0x\(String(format: "%08x", request.command &+ 1)) \(String(data: json, encoding: .utf8) ?? "")")
 +    }
 +
-+    /// auto：24 款（咕咕行固件 / 旧 RV 通道）回空包，25/26 款维持 v17 的毫秒 + 冒号口径。
++    /// v20：原包回显对时（24 款咕咕行固件）。
++    ///
++    /// 上游 1.0.10 给钱江 600RS / 亿连出行用的是这套：**不发明 JSON**，而是照仪表请求的结构
++    /// 回一个定长二进制包——长度取 max(45, 原长)，原载荷先整段拷过去，
++    /// 再在第 16 字节起写 29 字节 `yyyy-MM-dd HH:mm:ss.SSS000000`。
++    /// 最关键是最后一步判断：**原包里已经带了有效日期（年份不在 1969–1971）就原样回显**，
++    /// 一个字都不改，让仪表保留自己的钟。我们以前一律回 JSON，24 款固件解析失败就落回 2022。
++    private func echoClockReply(_ socket: TailingSocket, request: TailingProtocol.Control) throws {
++        let payload = request.payload
++        let length = max(45, payload.count)
++        var out = Data(repeating: 0, count: length)
++        let copyLength = min(payload.count, length)
++        if copyLength > 0 { out.replaceSubrange(0..<copyLength, with: payload.prefix(copyLength)) }
++        // 原包太短说明仪表没给头，按上游约定补一个 -2/0/1/0 的 int32 头。
++        if payload.count < 16 {
++            var head = Data()
++            head.appendLE(Int32(-2)); head.appendLE(Int32(0))
++            head.appendLE(Int32(1)); head.appendLE(Int32(0))
++            out.replaceSubrange(0..<16, with: head)
++        }
++        var stamp = ""
++        if payload.count >= 16 {
++            let end = min(payload.count, 16 + 29)
++            stamp = String(decoding: payload[16..<end], as: UTF8.self)
++                .trimmingCharacters(in: CharacterSet(charactersIn: "\0 "))
++        }
++        let year = Int(stamp.prefix(4)) ?? 0
++        let echo = payload.count >= 16 && !stamp.isEmpty && !(1969...1971).contains(year)
++        if !echo {
++            let now = Date()
++            let formatter = DateFormatter()
++            formatter.locale = Locale(identifier: "en_US_POSIX")
++            formatter.timeZone = TimeZone.current
++            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
++            let milliseconds = Int((now.timeIntervalSince1970 * 1000).truncatingRemainder(dividingBy: 1000))
++            let text = formatter.string(from: now) + String(format: ".%03d000000", milliseconds)
++            let bytes = Array(text.utf8).prefix(29)
++            if !bytes.isEmpty { out.replaceSubrange(16..<(16 + bytes.count), with: bytes) }
++        }
++        try reply(socket, request.command, payload: out)
++        log("\(dashboard) 对时（原包回显）：仪表请求 \(payload.count) 字节 → 回 0x\(String(format: "%08x", request.command &+ 1)) \(out.count) 字节，\(echo ? "回显仪表自带时间 \(stamp)" : "写本机时间")")
++    }
++
++    /// auto：24 款（咕咕行固件 / 旧 RV 通道）走原包回显，25/26 款维持 v17 的毫秒 + 冒号口径。
 +    private var effectiveTimeSyncMode: VogeTimeSyncMode {
 +        guard timeSyncMode == .auto else { return timeSyncMode }
-+        return legacyRV ? .silent : .millisecondsColon
++        return legacyRV ? .echoPackage : .millisecondsColon
 +    }
 +
 +    /// v17：对时只做被动应答，绝不主动改仪表时间。
@@ -2253,6 +2408,14 @@ index 0000000..4a956c8
 +            // v13：开流 = 会话已就绪，这里只是开观察窗，不直接写仪表时间。
 +            startTimeSyncWindow("画面开流后")
 +
++        case Command.touchEvent:
++            // v20：辅助通道 0x20。极核那套是 8 字节 `type/x/y/slot` 小端 uint16（个别固件带 8 字节头）。
++            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
++            logProbeTouch(request.payload)
++            if request.payload.count > 0, request.payload.count <= 8 {
++                log(String(format: "\(dashboard) 【协议按键探针】辅助通道 0x0020 短载荷，疑似实体键：%@", Self.hexPreview(request.payload)))
++            }
++
 +        case Command.dataNext:
 +            // 10920 才是拉帧通道，这里收到按协议忽略。
 +            log("\(dashboard) 媒体通道收到 0x0072（应在 10920），忽略")
@@ -2330,7 +2493,10 @@ index 0000000..4a956c8
 +            startTimeSyncWindow("RV 通道开流后")
 +
 +        case RvCommand.screenEvent:
-+            break
++            // v20：24 款这条就是触碰/按键事件（0x20）。以前直接 break 掉，等于把车把按键全丢了。
++            // 先只记录不改协议行为；确认码型后再接 HID。
++            log("\(dashboard) 【协议按键探针】RV 通道 0x0020 屏幕事件 \(request.payload.count) 字节 hex=\(Self.hexPreview(request.payload))")
++            logProbeTouch(request.payload)
 +
 +        case RvCommand.extend, RvCommand.execShell:
 +            try socket.write(TailingProtocol.auxiliary(RvCommand.unSupport, token: request.token, payload: Data()))
