@@ -109,6 +109,26 @@ workflows:
           unzip -l CarWithin-VOGE-unsigned.ipa | grep -E "certificate.p7b|leaf.cer|private.x963"
           ls -lh CarWithin-VOGE-unsigned.ipa
 
+      - name: 上传产物到免登录直链（失败不阻断）
+        script: |
+          set +e
+          cd "$CM_BUILD_DIR"
+          shasum -a 256 CarWithin-VOGE-unsigned.ipa | tee CarWithin-VOGE-unsigned.ipa.sha256
+          URL=""
+          for host in "https://0x0.st" "https://temp.sh/upload"; do
+            echo "尝试 $host"
+            RESP=$(curl -fsS -m 180 -H "User-Agent: curl/8.5.0" -F "file=@CarWithin-VOGE-unsigned.ipa" "$host" 2>/dev/null | tail -1)
+            echo "响应：$RESP"
+            case "$RESP" in
+              http*) URL="$RESP"; break ;;
+            esac
+          done
+          if [ -n "$URL" ]; then
+            echo "PUBLIC_URL=$URL"
+          else
+            echo "PUBLIC_URL_FAILED（只能用 Codemagic 内的产物）"
+          fi
+
       - name: 回传产物到 dist 分支（云端取包用，失败不阻断）
         script: |
           set -e
