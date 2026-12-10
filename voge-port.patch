@@ -381,6 +381,49 @@ index c8fcf80..89e4109 100644
              lastCodecFailure = now
          }
  
+diff --git a/App/DisplayViewArea.swift b/App/DisplayViewArea.swift
+index 1c37124..d9d8719 100644
+--- a/App/DisplayViewArea.swift
++++ b/App/DisplayViewArea.swift
+@@ -50,6 +50,38 @@ struct DisplayViewArea: Equatable {
+     }
+ }
+ 
++/// A one-tap dashboard layout. Margins are stored as shares of the output frame so the same preset
++/// works on 1024×608 (25/26 model) and 800×480 (24 model) instruments.
++struct DisplayViewAreaPreset: Equatable {
++    /// Localisation key, also shown as the row title.
++    let key: String
++    var leftShare = 0.0, rightShare = 0.0, topShare = 0.0, bottomShare = 0.0
++
++    var isFull: Bool { leftShare == 0 && rightShare == 0 && topShare == 0 && bottomShare == 0 }
++
++    private func pixels(_ share: Double, _ total: Int) -> Int {
++        max(0, Int((Double(total) * share).rounded()) & ~1)
++    }
++
++    func area(width: Int, height: Int) -> DisplayViewArea {
++        DisplayViewArea(left: pixels(leftShare, width), right: pixels(rightShare, width),
++                        top: pixels(topShare, height), bottom: pixels(bottomShare, height))
++    }
++
++    /// Shares are derived from the 1024×608 panel, so the numbers in the titles are what a 25/26
++    /// model actually gets; a 24 model scales them down proportionally.
++    static let presets: [DisplayViewAreaPreset] = [
++        DisplayViewAreaPreset(key: "全屏"),
++        DisplayViewAreaPreset(key: "底部留黑 96 px", bottomShare: 96.0 / 608.0),
++        DisplayViewAreaPreset(key: "底部留黑 128 px", bottomShare: 128.0 / 608.0),
++        DisplayViewAreaPreset(key: "底部留黑 152 px", bottomShare: 152.0 / 608.0),
++        DisplayViewAreaPreset(key: "居中窗口（上 24 / 下 96 / 左右 64）",
++                              leftShare: 64.0 / 1024.0, rightShare: 64.0 / 1024.0,
++                              topShare: 24.0 / 608.0, bottomShare: 96.0 / 608.0),
++        DisplayViewAreaPreset(key: "半屏（上 32 / 下 296）", topShare: 32.0 / 608.0, bottomShare: 296.0 / 608.0)
++    ]
++}
++
+ #if canImport(UIKit)
+ import UIKit
+ 
 diff --git a/App/Info.plist b/App/Info.plist
 index b4de34d..8a2a3d5 100644
 --- a/App/Info.plist
@@ -829,7 +872,7 @@ index b1934c0..70353e5 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..c8a5ace 100644
+index e20cdee..cacefb9 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1147,7 +1190,46 @@ index e20cdee..c8a5ace 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +3729,19 @@ extension ReceiverViewController {
+@@ -3178,8 +3356,26 @@ extension ReceiverViewController {
+                 }, for: .valueChanged)
+                 return .control(title, stepper)
+             }
++            let presetRows: [SettingsRow] = DisplayViewAreaPreset.presets.map { preset in
++                var row = SettingsRow.action(CWL(preset.key), detail: {
++                    let rect = preset.area(width: plan.width, height: plan.height).rect(width: plan.width, height: plan.height)
++                    return "\(rect.width)×\(rect.height)"
++                }) { [unowned self] in
++                    preset.area(width: plan.width, height: plan.height).save(output: output)
++                    if self.running {
++                        // Reloading the page mid-session would leave stale steppers behind; restart
++                        // instead so the new area is picked up immediately.
++                        self.restartCarPlay(reason: CWL("桌面布局 \(preset.key)"))
++                    } else {
++                        (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
++                    }
++                }
++                row.checked = { preset.area(width: plan.width, height: plan.height) == DisplayViewArea.load(output: output) }
++                return row
++            }
+             return [
+                 SettingsSection(self.headUnitOutput.selectedTitle, [.view(preview), .view(summary)]),
++                SettingsSection(CWL("桌面布局"), footer: CWL("一键把 CarPlay 收进指定区域，其余留黑；仪表自己的底栏（油量、时钟、水温）就画在这块黑边上。运行中选中会立刻重启 CarPlay 生效，未运行时从下次启动生效。"), presetRows),
+                 SettingsSection(CWL("边距"), footer: (self.editingLockedFooter.map { $0 + "\n" } ?? "")
+                     + CWL("按输出画面的像素计算，每种输出分别保存，下次启动 CarPlay 时生效。区域每边至少保留 320 像素。"), [
+                     margin(CWL("左"), \.left, limit: plan.width),
+@@ -3188,9 +3384,9 @@ extension ReceiverViewController {
+                     margin(CWL("下"), \.bottom, limit: plan.height)
+                 ]),
+                 SettingsSection([.action(CWL("恢复全屏"), icon: ("arrow.up.left.and.arrow.down.right", .systemGray)) { [unowned self] in
+-                    guard !self.running else { return }
+                     DisplayViewArea.full.save(output: output)
+-                    (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
++                    if self.running { self.restartCarPlay(reason: CWL("恢复全屏")) }
++                    else { (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload() }
+                 }])
+             ]
+         }
+@@ -3551,6 +3747,19 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -1167,7 +1249,7 @@ index e20cdee..c8a5ace 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3922,8 +4113,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4131,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -1202,7 +1284,7 @@ index e20cdee..c8a5ace 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4344,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4362,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
