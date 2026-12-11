@@ -836,7 +836,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..7567670 100644
+index e20cdee..7634635 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1043,12 +1043,12 @@ index e20cdee..7567670 100644
 +                // 不同年款画布不同（25/26 款 1024×608、24 款 800×480），而实车仪表在 0x0010 里
 +                // 报的往往跟档案不一致。自动改档会让首播画布与仪表要求不符，十几秒后被迫重建编码器 +
 +                // 强制关键帧，开局必抖一下。所以只在两档画布完全一致时才自动切，画布不同以手动选择为准。
-+                if auto.vogeWidth == profile.vogeWidth, auto.vogeHeight == profile.vogeHeight {
++                if auto.width == profile.width, auto.height == profile.height {
 +                    profile = auto
 +                } else {
 +                    log(CWL("自动切档已跳过：{1} 画布 {2}×{3} 与所选档 {4}×{5} 不同，保留手动选择", [
-+                        auto.title, String(auto.vogeWidth), String(auto.vogeHeight),
-+                        String(profile.vogeWidth), String(profile.vogeHeight)
++                        auto.title, String(auto.width), String(auto.height),
++                        String(profile.width), String(profile.height)
 +                    ]))
 +                }
 +            }
