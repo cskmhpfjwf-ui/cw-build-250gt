@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..04dbf8d 100644
+index c8fcf80..53060ae 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -33,23 +33,29 @@ index c8fcf80..04dbf8d 100644
 +               requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
 +               onNegotiatedSize: ((Int, Int) -> Void)? = nil, bitrateCap: Int = 0,
 +               timeSyncMode: VogeTimeSyncMode = .auto, pageMode: Int = 0,
-+               skipSnAck: Bool = true) {
++               skipSnAck: Bool = true, onEmptyVideo: (() -> Void)? = nil) {
          stop()
          let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
                             phone: phone, profile: profile,
 -                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp)
 +                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp,
 +                           onNegotiatedSize: onNegotiatedSize, bitrateCap: bitrateCap, timeSyncMode: timeSyncMode,
-+                           pageMode: pageMode, skipSnAck: skipSnAck)
++                           pageMode: pageMode, skipSnAck: skipSnAck, onEmptyVideo: onEmptyVideo)
          session = next
          next.start()
      }
-@@ -81,6 +93,18 @@ final class CfmotoOutput {
+@@ -81,6 +93,24 @@ final class CfmotoOutput {
          let onLog: (String) -> Void
          let requestKeyframe: () -> Void
          let onGiveUp: (() -> Void)?
 +        /// 仪表在 0x0010 里报了实际面板尺寸后回调，供上层把 CarPlay 渲染尺寸也改成一致。
 +        let onNegotiatedSize: ((Int, Int) -> Void)?
++        /// CarPlay 端长时间只给空帧（仪表侧必然黑屏）时回调一次，用于自动重启会话。
++        let onEmptyVideo: (() -> Void)?
++        private var carPlayFrameCount = 0
++        private var lastCarPlayFrameLog = 0
++        private var emptyFrameSince: TimeInterval?
++        private var emptyFrameAlarmed = false
 +        /// 无极码率上限（bit/s），0 = 不限制。仪表 0x0010 报的目标码率高于上限时按上限编码。
 +        let bitrateCap: Int
 +        /// v19：仪表校时策略（24 款默认不回，见 VogeTimeSyncMode）。
@@ -63,7 +69,7 @@ index c8fcf80..04dbf8d 100644
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -100,7 +124,7 @@ final class CfmotoOutput {
+@@ -100,7 +130,7 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -72,7 +78,7 @@ index c8fcf80..04dbf8d 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -108,39 +132,57 @@ final class CfmotoOutput {
+@@ -108,39 +138,58 @@ final class CfmotoOutput {
          private var parameters = VideoParameterSets(codec: .h264)
          private var waitingForIDR = true
          private var latest: CVPixelBuffer?
@@ -87,7 +93,7 @@ index c8fcf80..04dbf8d 100644
 +             requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
 +             onNegotiatedSize: ((Int, Int) -> Void)? = nil, bitrateCap: Int = 0,
 +             timeSyncMode: VogeTimeSyncMode = .auto, pageMode: Int = 0,
-+             skipSnAck: Bool = true) {
++             skipSnAck: Bool = true, onEmptyVideo: (() -> Void)? = nil) {
              self.queue = queue
              self.localAddress = localAddress
              self.targetAddress = targetAddress
@@ -108,6 +114,7 @@ index c8fcf80..04dbf8d 100644
 +            self.timeSyncMode = timeSyncMode
 +            self.pageMode = pageMode
 +            self.skipSnAck = skipSnAck
++            self.onEmptyVideo = onEmptyVideo
          }
  
          func start() {
@@ -135,7 +142,7 @@ index c8fcf80..04dbf8d 100644
                      if profile.pxcVariant == .ns150la, let since = disconnectedSince {
                          if reconnectExpired(since: since) { break }
                          guard let current = PxcConnection.ns150laRetryAddress(
-@@ -151,28 +193,65 @@ final class CfmotoOutput {
+@@ -151,28 +200,65 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -208,7 +215,7 @@ index c8fcf80..04dbf8d 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +299,7 @@ final class CfmotoOutput {
+@@ -220,7 +306,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -217,7 +224,7 @@ index c8fcf80..04dbf8d 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -232,6 +311,18 @@ final class CfmotoOutput {
+@@ -232,6 +318,18 @@ final class CfmotoOutput {
                              let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
                              retryAttempt += 1
                              onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
@@ -236,7 +243,7 @@ index c8fcf80..04dbf8d 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -255,8 +346,8 @@ final class CfmotoOutput {
+@@ -255,8 +353,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -247,7 +254,7 @@ index c8fcf80..04dbf8d 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +357,14 @@ final class CfmotoOutput {
+@@ -266,14 +364,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -264,7 +271,7 @@ index c8fcf80..04dbf8d 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +382,7 @@ final class CfmotoOutput {
+@@ -291,7 +389,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -273,7 +280,7 @@ index c8fcf80..04dbf8d 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +391,37 @@ final class CfmotoOutput {
+@@ -300,6 +398,37 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -311,7 +318,42 @@ index c8fcf80..04dbf8d 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -380,7 +502,8 @@ final class CfmotoOutput {
+@@ -317,6 +446,34 @@ final class CfmotoOutput {
+                 return (true, false)
+             }
+             if firstFrame { onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）") }
++            // CarPlay 侧诊断：每 300 帧记一次体积，并盯住「空帧」——空帧说明 iPhone 没吐真画面，
++            // 仪表那侧必然是黑的，干等只会被仪表 45 秒后踢掉。
++            let now = ProcessInfo.processInfo.systemUptime
++            let (frameNote, emptyAlarm) = lock.withLock { () -> (String, Bool) in
++                carPlayFrameCount += 1
++                var note = ""
++                if carPlayFrameCount - lastCarPlayFrameLog >= 300 {
++                    lastCarPlayFrameLog = carPlayFrameCount
++                    note = "\(profile.label) CarPlay 第 \(carPlayFrameCount) 帧 \(data.count) 字节（编码 \(encodeWidth)×\(encodeHeight)）"
++                }
++                var alarm = false
++                if data.count <= 64 {
++                    if emptyFrameSince == nil { emptyFrameSince = now }
++                    if !emptyFrameAlarmed, let since = emptyFrameSince, now - since >= 10 {
++                        emptyFrameAlarmed = true
++                        alarm = true
++                    }
++                } else if data.count >= 2048 {
++                    emptyFrameSince = nil
++                    emptyFrameAlarmed = false
++                }
++                return (note, alarm)
++            }
++            if !frameNote.isEmpty { onLog(frameNote) }
++            if emptyAlarm {
++                onLog("【故障告警】\(profile.label) CarPlay 连续 10 秒只有空帧（≤64 字节）：仪表侧不可能有画面，正在重启一次 CarPlay 会话")
++                onEmptyVideo?()
++            }
+             if needsKeyframe { requestKeyframe() }
+             guard accepted else { return }
+             queue.async { [self] in
+@@ -380,7 +537,8 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -321,7 +363,7 @@ index c8fcf80..04dbf8d 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +534,17 @@ final class CfmotoOutput {
+@@ -411,6 +569,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -339,7 +381,7 @@ index c8fcf80..04dbf8d 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +563,43 @@ final class CfmotoOutput {
+@@ -429,20 +598,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -739,19 +781,21 @@ index 8629be4..a2e213a 100644
              // 实车：800×480，wantFps=0，按 24 FPS 编；bitRate 请求 4 194 304。
              return .init(width: 800, height: 480, fps: 24, bitrate: 4_194_304,
 diff --git a/App/NativeReceiver.swift b/App/NativeReceiver.swift
-index 84bdea4..dd82b43 100644
+index 84bdea4..ec146d0 100644
 --- a/App/NativeReceiver.swift
 +++ b/App/NativeReceiver.swift
-@@ -62,6 +62,8 @@ final class NativeReceiver {
+@@ -62,6 +62,10 @@ final class NativeReceiver {
      private let ninebot = NinebotOutput()
      var onNinebotState: ((String) -> Void)?
      var onMotorcycleState: ((String) -> Void)?
 +    /// 无极仪表在 0x0010 里报真实面板尺寸（宽, 高），供上层把 CarPlay 渲染尺寸改成一致。
 +    var onInstrumentSize: ((Int, Int) -> Void)?
++    /// CarPlay 端长时间空帧（仪表必然黑屏）时上报，供上层自动重启一次会话。
++    var onEmptyVideo: (() -> Void)?
      private let motorcycle = MotorcycleOutput(name: "motorcycle")
      private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
      private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
-@@ -180,7 +182,13 @@ final class NativeReceiver {
+@@ -180,7 +184,14 @@ final class NativeReceiver {
                          }
                      } : nil
                      self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
@@ -762,7 +806,8 @@ index 84bdea4..dd82b43 100644
 +                        bitrateCap: configuration.vogeBitrateCap,
 +                        timeSyncMode: VogeTimeSyncMode(rawValue: configuration.vogeTimeSyncMode) ?? .auto,
 +                        pageMode: configuration.vogePageMode,
-+                        skipSnAck: configuration.vogeSkipSnAck)
++                        skipSnAck: configuration.vogeSkipSnAck,
++                        onEmptyVideo: { [weak self] in self?.onEmptyVideo?() })
                  } else {
                      let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                      self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
@@ -836,7 +881,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..7634635 100644
+index e20cdee..0c40fc8 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1002,7 +1047,7 @@ index e20cdee..7634635 100644
          heading.font = .systemFont(ofSize: 32, weight: .bold)
          heading.numberOfLines = 0
  
-@@ -856,6 +958,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -856,6 +958,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              guard let self, self.running, self.outputMode.cfmoto else { return }
              self.updateCfmotoStatus(message)
          }
@@ -1012,10 +1057,16 @@ index e20cdee..7634635 100644
 +                self.instrumentReportedSize(width, height)
 +            }
 +        }
++        receiver.onEmptyVideo = { [weak self] in
++            DispatchQueue.main.async {
++                guard let self, self.running, self.outputMode.motorcycleProfile?.voge == true else { return }
++                self.restartCarPlay(reason: CWL("CarPlay 连续空帧，仪表侧没有画面"), forPerformance: true)
++            }
++        }
          receiver.onNinebotState = { [weak self] message in
              guard let self, self.running, self.outputMode.ninebotMode != nil else { return }
              self.updateNinebotStatus(message)
-@@ -1050,7 +1158,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1050,7 +1164,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          if let profile = outputMode.motorcycleProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
@@ -1028,7 +1079,7 @@ index e20cdee..7634635 100644
          }
          if let cfmoto = cfmotoProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-@@ -1387,8 +1499,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1387,8 +1505,31 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              config.zeehoAutomaticAddress = usesAutomaticZeehoAddress
              config.zeehoAddress = (activeZeehoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
          }
@@ -1061,7 +1112,7 @@ index e20cdee..7634635 100644
              if profile.transport == .erya {
                  config.eryaVideoPort = UInt16(eryaVideoPortField.text ?? "") ?? 0
                  config.eryaControlPort = UInt16(eryaControlPortField.text ?? "") ?? 0
-@@ -2026,6 +2161,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2026,6 +2167,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          updateAirPlayStatus(CWL("等待启动 CarPlay。"))
          updateCarLifeStatus(CWL("等待启动 CarPlay。"))
          running = false
@@ -1069,7 +1120,7 @@ index e20cdee..7634635 100644
          sessionHasVehicleButton = false
          screenAdaptation?.cancel(); screenAdaptation = nil
          reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-@@ -2181,6 +2317,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2181,6 +2323,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zeehoAE4iFrameRateControl.isEnabled = value
          zeehoAE4iBitrateControl.isEnabled = value
          zeehoAE4iEncodeProfileControl.isEnabled = value
@@ -1078,7 +1129,7 @@ index e20cdee..7634635 100644
          cfmotoAddressField.isEnabled = value
          ninebotAddressField.isEnabled = value
          ninebot43AddressField.isEnabled = value
-@@ -2205,7 +2343,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2205,7 +2349,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              log("极核仪表继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
              return
          }
@@ -1090,7 +1141,7 @@ index e20cdee..7634635 100644
      }
      @objc private func becameActive() {
          refreshNetworkAddresses()
-@@ -2391,7 +2532,7 @@ extension ReceiverViewController {
+@@ -2391,7 +2538,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -1099,7 +1150,7 @@ index e20cdee..7634635 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2479,6 +2620,17 @@ extension ReceiverViewController {
+@@ -2479,6 +2626,17 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -1117,7 +1168,7 @@ index e20cdee..7634635 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +2732,25 @@ extension ReceiverViewController {
+@@ -2580,6 +2738,25 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -1143,7 +1194,7 @@ index e20cdee..7634635 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3047,9 +3218,19 @@ extension ReceiverViewController {
+@@ -3047,9 +3224,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -1166,7 +1217,7 @@ index e20cdee..7634635 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +3732,17 @@ extension ReceiverViewController {
+@@ -3551,6 +3738,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -1184,7 +1235,7 @@ index e20cdee..7634635 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3922,8 +4114,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4120,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -1219,7 +1270,7 @@ index e20cdee..7634635 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4345,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4351,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
