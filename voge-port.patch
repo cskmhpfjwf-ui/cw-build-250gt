@@ -1690,10 +1690,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..5b8ad2c
+index 0000000..f082fb7
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1493 @@
+@@ -0,0 +1,1512 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -2153,7 +2153,26 @@ index 0000000..5b8ad2c
 +                        }
 +                        // 5.9：控制口（10921/10920/10711）断开时，只要媒体口还在推流就保持会话，
 +                        // 不把整条链路拆掉重连 —— 否则一次控制口抖动就换来两分钟黑屏。
-+                        if port != Port.media {
++                        if port == Port.video || port == Port.rvData {
++                            // v33 修订h：图像通道（10920 / 10710）断了就是黑屏，必须先把这条从会话里摘掉再判断。
++                            // 以前 release() 在判断之后才执行，video 仍指向刚死的那条连接，stillStreaming 恒真，
++                            // 于是只打一句"媒体已在推流，保持会话"就不管了，白等 8 秒停拉帧看门狗 + 10 秒拉帧超时，
++                            // 实车表现就是断屏 8–10 秒。
++                            condition.lock()
++                            let wasCurrent = (port == Port.video ? video : rvData) === socket
++                            if port == Port.video { if video === socket { video = nil } }
++                            else if rvData === socket { rvData = nil }
++                            let streaming = mediaStarted
++                            let otherChannel = video != nil || rvData != nil
++                            let alreadyClosed = closed
++                            condition.unlock()
++                            if wasCurrent && !alreadyClosed && streaming && !otherChannel {
++                                log("\(dashboard) 图像通道 TCP\(port) 被仪表断开（\(error.localizedDescription)），立即结束会话重建（不等 8 秒停拉帧看门狗）")
++                                fail(TailingError.protocolFailure(CWL("图像通道 TCP{1} 被仪表断开，立即重建会话", [String(port)])))
++                            } else if wasCurrent && !alreadyClosed {
++                                log("\(dashboard) 图像通道 TCP\(port) 断开，但会话未开流或已有新通道接管，保持会话")
++                            }
++                        } else if port != Port.media {
 +                            condition.lock()
 +                            let stillStreaming = mediaStarted && (video != nil || rvData != nil)
 +                            // v21：这条连接是不是已经被新连接顶替掉的旧连接？
