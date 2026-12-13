@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..53060ae 100644
+index c8fcf80..f1c3dd9 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -142,7 +142,7 @@ index c8fcf80..53060ae 100644
                      if profile.pxcVariant == .ns150la, let since = disconnectedSince {
                          if reconnectExpired(since: since) { break }
                          guard let current = PxcConnection.ns150laRetryAddress(
-@@ -151,28 +200,65 @@ final class CfmotoOutput {
+@@ -151,28 +200,67 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -159,7 +159,9 @@ index c8fcf80..53060ae 100644
 +                                         defaultFPS: profile.fps, legacyRV: profile.legacyRV,
 +                                         timeSyncMode: self.timeSyncMode,
 +                                         pageMode: self.pageMode,
-+                                         skipSnAck: self.skipSnAck, log: onLog)
++                                         skipSnAck: self.skipSnAck,
++                                         localAddressProvider: { ReceiverConfiguration.wifiIPv4Address() },
++                                         log: onLog)
 +                        : PxcConnection(localIP: attemptAddress, targetIP: targetAddress,
 +                                        phone: phone, dashboard: profile.label,
 +                                        identityProvider: identityProvider,
@@ -215,7 +217,7 @@ index c8fcf80..53060ae 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +306,7 @@ final class CfmotoOutput {
+@@ -220,7 +308,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -224,7 +226,7 @@ index c8fcf80..53060ae 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -232,6 +318,18 @@ final class CfmotoOutput {
+@@ -232,6 +320,18 @@ final class CfmotoOutput {
                              let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
                              retryAttempt += 1
                              onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
@@ -243,7 +245,7 @@ index c8fcf80..53060ae 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -255,8 +353,8 @@ final class CfmotoOutput {
+@@ -255,8 +355,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -254,7 +256,7 @@ index c8fcf80..53060ae 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +364,14 @@ final class CfmotoOutput {
+@@ -266,14 +366,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -271,7 +273,7 @@ index c8fcf80..53060ae 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +389,7 @@ final class CfmotoOutput {
+@@ -291,7 +391,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -280,7 +282,7 @@ index c8fcf80..53060ae 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +398,37 @@ final class CfmotoOutput {
+@@ -300,6 +400,37 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -318,7 +320,7 @@ index c8fcf80..53060ae 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -317,6 +446,34 @@ final class CfmotoOutput {
+@@ -317,6 +448,34 @@ final class CfmotoOutput {
                  return (true, false)
              }
              if firstFrame { onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）") }
@@ -353,7 +355,7 @@ index c8fcf80..53060ae 100644
              if needsKeyframe { requestKeyframe() }
              guard accepted else { return }
              queue.async { [self] in
-@@ -380,7 +537,8 @@ final class CfmotoOutput {
+@@ -380,7 +539,8 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -363,7 +365,7 @@ index c8fcf80..53060ae 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +569,17 @@ final class CfmotoOutput {
+@@ -411,6 +571,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -381,7 +383,7 @@ index c8fcf80..53060ae 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +598,43 @@ final class CfmotoOutput {
+@@ -429,20 +600,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -1688,10 +1690,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..bd59b2d
+index 0000000..5b8ad2c
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1432 @@
+@@ -0,0 +1,1493 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -1810,7 +1812,10 @@ index 0000000..bd59b2d
 +        static let touchEvent: UInt16 = 0x0020
 +    }
 +
-+    private let localIP: String
++    private var localIP: String
++    /// v33 修订g：会话进行中读当前 Wi-Fi IPv4。换网后敲门 socket 还绑在会话开始时的地址上，
++    /// bind 一律 errno 49，仪表 2 分钟判离线、上层要等 45 秒超时才重连——实车就是“断屏后半天连不上”。
++    private let localAddressProvider: (() -> String?)?
 +    private var targetIP: String
 +    private let phone: TailingPhoneInfo
 +    private let dashboard: String
@@ -1889,6 +1894,13 @@ index 0000000..bd59b2d
 +    private var emptyPollRescues = 0
 +    private var streamBreaks = 0
 +    private var freezes = 0
++    /// v33 修订g：5 秒滚动统计，用来分清“编码慢”还是“写 socket 慢”。
++    private var statsWindowStart = Date()
++    private var statsWindowFrames = 0
++    private var statsWindowBytes = 0
++    private var statsWindowPolls = 0
++    private var statsWindowRescues = 0
++    private var statsWindowMaxFrame = 0
 +    /// 每来一次 0x0072 加一；`answeredThrough` 记录已回帧到哪一次，用于空回看门狗。
 +    private var pollGeneration = 0
 +    private var answeredThrough = 0
@@ -1908,9 +1920,11 @@ index 0000000..bd59b2d
 +         timeSyncMode: VogeTimeSyncMode = .auto,
 +         pageMode: Int = 0,
 +         skipSnAck: Bool = true,
++         localAddressProvider: (() -> String?)? = nil,
 +         identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
 +         log: @escaping (String) -> Void) {
 +        self.localIP = localIP
++        self.localAddressProvider = localAddressProvider
 +        self.targetIP = targetIP
 +        self.phone = phone
 +        self.dashboard = dashboard
@@ -1977,6 +1991,21 @@ index 0000000..bd59b2d
 +    /// 敲门：连仪表 10930 发 `0x70000010`，体为 `{"phoneType":"Android","packageName":"…"}`。
 +    /// 仪表回 `0x70000011` 后才会反连 10922/10921/10920，同时它借这次 TCP 的源地址学到手机 IP。
 +    /// 包名先试官方无极 App，再试咕咕行（`0x10011` 里用的是后者）。
++    /// v33 修订g：会话进行中本机地址变了就立刻结束本会话，交给上层按新地址重建。
++    /// 不进这里的话，敲门 socket 会一直绑着旧地址失败（errno 49 / 65），
++    /// 仪表 2 分钟判手机离线，上层还要等满 45 秒超时才重连。
++    private func refreshLocalAddressIfNeeded() -> Bool {
++        guard let provider = localAddressProvider,
++              let current = provider(), !current.isEmpty, current != localIP else { return false }
++        let previous = localIP
++        condition.lock()
++        localIP = current
++        condition.unlock()
++        log("\(dashboard) 本机地址在会话中变化：\(previous) → \(current)，立即结束本会话并按新地址重建（不等 45 秒超时）")
++        fail(TailingError.protocolFailure(CWL("本机地址已从 {1} 变为 {2}，立即按新地址重建会话", [previous, current])))
++        return true
++    }
++
 +    private func probeLoop(target: String) {
 +        let packages = ["com.jczy.voge", Identity.package]
 +        var attempt = 0
@@ -1986,6 +2015,7 @@ index 0000000..bd59b2d
 +            let broken = closed || failure != nil
 +            condition.unlock()
 +            if broken { break }
++            if refreshLocalAddressIfNeeded() { break }
 +            attempt += 1
 +            let package = packages[index % packages.count]
 +            index += 1
@@ -2014,6 +2044,8 @@ index 0000000..bd59b2d
 +                try holdProbe(socket)
 +            } catch {
 +                log("\(dashboard) 敲门#\(attempt) \(target):\(Port.probe) \(package) 失败：\(error.localizedDescription)")
++                // v33 修订g：bind 失败（49/65）通常是本机地址已被换网作废，先看地址再决定要不要继续敲。
++                if refreshLocalAddressIfNeeded() { socket.close(); break }
 +            }
 +            // v15：10930 是仪表判断"手机还在线"的锚点，推流期间断了也必须立刻重建，
 +            // 老逻辑一套上画面就退出保活，仪表 2 分钟后照样把会话踢掉（投屏两分钟断一次）。
@@ -3003,6 +3035,8 @@ index 0000000..bd59b2d
 +                log("\(dashboard) 仪表第 \(count) 次拉帧")
 +            }
 +            armEmptyPollWatchdog(generation: generation, socket: socket, fallback: fallback)
++            // v33 修订g：只在发帧侧统计会漏掉“一帧都没发出去”的停滞，这里按 30 次拉帧补一次。
++            if count % 30 == 0 { logLinkStatsIfDue() }
 +        }
 +    }
 +
@@ -3060,11 +3094,40 @@ index 0000000..bd59b2d
 +        framesSent += 1
 +        if firstFrameAt == nil { firstFrameAt = Date() }
 +        bytesSentTotal += accessUnit.count
++        if accessUnit.count > statsWindowMaxFrame { statsWindowMaxFrame = accessUnit.count }
 +        let count = framesSent
 +        condition.unlock()
 +        if count <= 5 || count % 300 == 0 {
 +            log("\(dashboard) 第 \(count) 帧 \(accessUnit.count) 字节 已送")
 +        }
++        logLinkStatsIfDue()
++    }
++
++    /// v33 修订g：每 5 秒一行链路统计。拉帧次数明显多于发帧数 = 编码跟不上；
++    /// 两者接近但码率/帧率仍低 = 写 socket 或 Wi-Fi 慢。
++    private func logLinkStatsIfDue() {
++        condition.lock()
++        let now = Date()
++        let elapsed = now.timeIntervalSince(statsWindowStart)
++        guard elapsed >= 5 else { condition.unlock(); return }
++        let frames = framesSent - statsWindowFrames
++        let bytes = bytesSentTotal - statsWindowBytes
++        let pollsDelta = polls - statsWindowPolls
++        let rescues = emptyPollRescues - statsWindowRescues
++        let maxFrame = statsWindowMaxFrame
++        statsWindowStart = now
++        statsWindowFrames = framesSent
++        statsWindowBytes = bytesSentTotal
++        statsWindowPolls = polls
++        statsWindowRescues = emptyPollRescues
++        statsWindowMaxFrame = 0
++        condition.unlock()
++        guard frames > 0 || pollsDelta > 0 else { return }
++        let fps = Double(frames) / elapsed
++        let mbps = Double(bytes) * 8 / elapsed / 1_000_000
++        log("\(dashboard) 【链路统计】\(String(format: "%.1f", elapsed)) 秒：\(frames) 帧（\(String(format: "%.1f", fps)) fps）"
++            + "｜\(String(format: "%.2f", mbps)) Mbit/s｜最大帧 \(maxFrame / 1024) KB"
++            + "｜拉帧 \(pollsDelta) 次｜空档救场 \(rescues) 次｜拉发差 \(pollsDelta - frames)")
 +    }
 +
 +    /// 无极仪表是按需拉帧，不存在"空帧应答"这条路径；保留空实现只为对齐协议。
