@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..ad68f64 100644
+index c8fcf80..0670c76 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -91,7 +91,7 @@ index c8fcf80..ad68f64 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -108,39 +144,96 @@ final class CfmotoOutput {
+@@ -108,39 +144,104 @@ final class CfmotoOutput {
          private var parameters = VideoParameterSets(codec: .h264)
          private var waitingForIDR = true
          private var latest: CVPixelBuffer?
@@ -159,10 +159,17 @@ index c8fcf80..ad68f64 100644
 +                            // v33 修订j：仪表地址只在“本机与仪表同一 /24”时才跟着本机变。
 +                            // 以前这里无条件改成 gateway(current)，手机被家里 Wi-Fi 抢走后就去敲
 +                            // 192.168.1.1（路由器），每轮白等 45 秒、连打 15 次，实车日志里连废两轮。
-+                            let onInstrumentNet = targetAddress.isEmpty || Self.sharesSubnet24(current, targetAddress)
-+                            if onInstrumentNet || subnetMismatchWaits >= 3 {
++                            // v33 修订l：光比对“配置里存的仪表地址”不够——24 款实车 4:58 那次手机跳到
++                            // 192.168.110.x（另一张网，网关 110.1），配置里记的恰好也是 110 段，于是
++                            // 一路敲 110.1 敲到日志结尾全 61。这里改成以“真的连上过仪表的那个 /24”为准：
++                            // 只有本机回到那个网段才敲，否则只提示、不浪费时间。
++                            let recorded = UserDefaults.standard.string(forKey: Self.instrumentSubnetKey)
++                            let onRecordedNet = recorded.map { Self.subnetPrefix(current) == $0 } ?? true
++                            let onInstrumentNet = (targetAddress.isEmpty || Self.sharesSubnet24(current, targetAddress))
++                                && onRecordedNet
++                            if onInstrumentNet || subnetMismatchWaits >= 30 {
 +                                if !onInstrumentNet {
-+                                    onLog("\(profile.label)已连续 \(subnetMismatchWaits) 次不在仪表网段，放开一次按本机网关 \(PxcConnection.gateway(for: current) ?? "?") 试敲")
++                                    onLog("\(profile.label)已连续 \(subnetMismatchWaits) 次不在仪表网段（记录 \(recorded ?? "-")），放开一次按本机网关 \(PxcConnection.gateway(for: current) ?? "?") 试敲")
 +                                }
 +                                attemptTarget = PxcConnection.gateway(for: current) ?? attemptTarget
 +                                subnetMismatchWaits = 0
@@ -171,7 +178,8 @@ index c8fcf80..ad68f64 100644
 +                                let now = ProcessInfo.processInfo.systemUptime
 +                                if now - lastVogeSubnetNotice >= 15 {
 +                                    lastVogeSubnetNotice = now
-+                                    onLog("\(profile.label)本机地址 \(current) 不在仪表网段（仪表 \(targetAddress)）：手机已被别的 Wi-Fi 抢走，不敲那个网段的网关，等回到仪表热点")
++                                    let where_ = recorded.map { "仪表在 \($0).x" } ?? "仪表地址未知"
++                                    onLog("\(profile.label)本机地址 \(current) 不在仪表网段（\(where_)）：这是别的 Wi-Fi，不去敲它的网关，等回到仪表热点")
 +                                }
 +                                report("\(profile.label)：手机已切到 \(current)（不是仪表热点），等待回到仪表 Wi-Fi…")
 +                                sleepWhileActive(2.0)
@@ -193,7 +201,7 @@ index c8fcf80..ad68f64 100644
                      if profile.pxcVariant == .ns150la, let since = disconnectedSince {
                          if reconnectExpired(since: since) { break }
                          guard let current = PxcConnection.ns150laRetryAddress(
-@@ -151,28 +244,67 @@ final class CfmotoOutput {
+@@ -151,28 +252,75 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -220,6 +228,14 @@ index c8fcf80..ad68f64 100644
 +                                        variant: profile.pxcVariant, log: onLog)
                      guard installConnection(conn) else { break }
 +                    if let voge = conn as? VogeConnection {
++                        // v33 修订l：仪表回连过一次就把它的 /24 记下来，下次手机被别的 Wi-Fi 抢走
++                        // 时不会再按那个网络的网关白敲（24 款日志里连敲了 100 多次 61）。
++                        let reachedAddress = attemptAddress
++                        voge.onInstrumentReached = {
++                            if let prefix = Self.subnetPrefix(reachedAddress) {
++                                UserDefaults.standard.set(prefix, forKey: Self.instrumentSubnetKey)
++                            }
++                        }
 +                        voge.onNegotiatedSize = { [weak self] width, height in
 +                            guard let self else { return }
 +                            self.queue.async { self.applyNegotiatedSize(width, height) }
@@ -268,7 +284,7 @@ index c8fcf80..ad68f64 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +352,7 @@ final class CfmotoOutput {
+@@ -220,7 +368,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -277,7 +293,7 @@ index c8fcf80..ad68f64 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -228,10 +360,33 @@ final class CfmotoOutput {
+@@ -228,10 +376,33 @@ final class CfmotoOutput {
                              if disconnectedSince == nil { disconnectedSince = now }
                              clearConnection(conn)
                              conn.close()
@@ -313,7 +329,7 @@ index c8fcf80..ad68f64 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -247,6 +402,23 @@ final class CfmotoOutput {
+@@ -247,6 +418,32 @@ final class CfmotoOutput {
  
          private var active: Bool { lock.withLock { !cancelled } }
  
@@ -323,6 +339,15 @@ index c8fcf80..ad68f64 100644
 +            DispatchQueue.global(qos: .userInitiated).async {
 +                completion(target.restoreMirrorPage())
 +            }
++        }
++
++        /// v33 修订l：记住仪表所在 /24（如 192.168.0），用来判断"手机还在不在仪表热点上"。
++        static let instrumentSubnetKey = "vogeInstrumentSubnetPrefix"
++
++        static func subnetPrefix(_ address: String) -> String? {
++            let parts = address.split(separator: ".").map(String.init)
++            guard parts.count == 4 else { return nil }
++            return parts.prefix(3).joined(separator: ".")
 +        }
 +
 +        /// v33 修订j：按 /24 判两地址是否同网段。仪表热点固定把仪表放在 .1，
@@ -337,7 +362,7 @@ index c8fcf80..ad68f64 100644
          private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
              guard now - since >= 180 else { return false }
              onLog("\(profile.label)连续 3 分钟无法连接仪表，已自动停止以节省后台资源")
-@@ -255,8 +427,8 @@ final class CfmotoOutput {
+@@ -255,8 +452,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -348,7 +373,7 @@ index c8fcf80..ad68f64 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +438,14 @@ final class CfmotoOutput {
+@@ -266,14 +463,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -365,7 +390,7 @@ index c8fcf80..ad68f64 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +463,7 @@ final class CfmotoOutput {
+@@ -291,7 +488,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -374,7 +399,7 @@ index c8fcf80..ad68f64 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +472,37 @@ final class CfmotoOutput {
+@@ -300,6 +497,37 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -412,7 +437,7 @@ index c8fcf80..ad68f64 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -317,6 +520,34 @@ final class CfmotoOutput {
+@@ -317,6 +545,34 @@ final class CfmotoOutput {
                  return (true, false)
              }
              if firstFrame { onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）") }
@@ -447,7 +472,7 @@ index c8fcf80..ad68f64 100644
              if needsKeyframe { requestKeyframe() }
              guard accepted else { return }
              queue.async { [self] in
-@@ -380,7 +611,8 @@ final class CfmotoOutput {
+@@ -380,7 +636,8 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -457,7 +482,7 @@ index c8fcf80..ad68f64 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +643,17 @@ final class CfmotoOutput {
+@@ -411,6 +668,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -475,7 +500,7 @@ index c8fcf80..ad68f64 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +672,43 @@ final class CfmotoOutput {
+@@ -429,20 +697,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -1956,10 +1981,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..380a7bf
+index 0000000..7582fee
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1563 @@
+@@ -0,0 +1,1588 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -2121,6 +2146,11 @@ index 0000000..380a7bf
 +    /// v22：仪表会**同时**开两条 10922（各发一次 0x10010，都是完整握手），
 +    /// 以前只留一条、把另一条关掉，仪表立刻重连，形成"连不上"的死循环。两条都留着，各跑各的 controlLoop。
 +    private var controlSockets: [TailingSocket] = []
++    /// v33 修订l：第一次收到仪表控制通道回连时回调，供上层记住「仪表网段」。
++    var onInstrumentReached: (() -> Void)?
++    private var instrumentReachedReported = false
++    /// v33 修订l：会话在线期间已提示过「暂停敲门」。
++    private var probePausedLogged = false
 +    /// 老 RV 通道（24 款 250GT）：10710 数据口连进来后，帧从这里写出去。
 +    private var rvData: TailingSocket?
 +    private var configured = false
@@ -2288,8 +2318,24 @@ index 0000000..380a7bf
 +        while true {
 +            condition.lock()
 +            let broken = closed || failure != nil
++            let sessionLive = !controlSockets.isEmpty
++            let pausedLogged = probePausedLogged
++            if sessionLive { probePausedLogged = true }
 +            condition.unlock()
 +            if broken { break }
++            // v33 修订l：会话已经在线时，一根手指都不碰 10930。
++            // 24 款实车日志（4:49:16、4:52:54-4:54:00、4:53:56、3:34:30、3:38:09）五次断开前
++            // 4–30 秒内都正好有一次 10930 敲门：仪表在会话建立后会主动关掉敲门口，我们再去敲，
++            // 那个 SYN 会塞进它半开的队列，把正在跑的 10920 一起带崩（表现为「投屏一分钟就断」）。
++            // 会话靠 10922/10921 自己维持，等它真断了（controlSockets 清空）再继续敲。
++            if sessionLive {
++                if !pausedLogged {
++                    log("\(dashboard) 会话在线：暂停 10930 敲门（24 款会话建立后会关闭敲门口，再敲会把 10920 画面一起打断）")
++                }
++                Thread.sleep(forTimeInterval: 1.0)
++                continue
++            }
++            probePausedLogged = false
 +            if refreshLocalAddressIfNeeded() { break }
 +            attempt += 1
 +            let package = packages[index % packages.count]
@@ -2420,6 +2466,10 @@ index 0000000..380a7bf
 +                if port == Port.control {
 +                    condition.lock()
 +                    if !controlSockets.contains(where: { $0 === socket }) { controlSockets.append(socket) }
++                    if !instrumentReachedReported {
++                        instrumentReachedReported = true
++                        onInstrumentReached?()
++                    }
 +                    let previous = controlSocket
 +                    // 主动下发（0x20020 画面参数、心跳、对时应答）统一走最新那条，仪表刚建的那条一定在听。
 +                    controlSocket = socket
