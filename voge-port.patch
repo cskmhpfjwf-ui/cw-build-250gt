@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..0670c76 100644
+index c8fcf80..03aa0c6 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -91,7 +91,7 @@ index c8fcf80..0670c76 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -108,39 +144,104 @@ final class CfmotoOutput {
+@@ -108,39 +144,107 @@ final class CfmotoOutput {
          private var parameters = VideoParameterSets(codec: .h264)
          private var waitingForIDR = true
          private var latest: CVPixelBuffer?
@@ -142,6 +142,9 @@ index c8fcf80..0670c76 100644
 +                var lastVogeNoAddrNotice: TimeInterval = 0
 +                var lastVogeSubnetNotice: TimeInterval = 0
 +                var subnetMismatchWaits = 0
++                /// v33 修订m：本机地址还在、bind 却报 49（地址已从接口消失）的连续次数。
++                var addrGoneWaits = 0
++                var lastAddrGoneNotice: TimeInterval = 0
                  let identityProvider: () throws -> TailingIdentity =
                      profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load
                  while active {
@@ -201,7 +204,7 @@ index c8fcf80..0670c76 100644
                      if profile.pxcVariant == .ns150la, let since = disconnectedSince {
                          if reconnectExpired(since: since) { break }
                          guard let current = PxcConnection.ns150laRetryAddress(
-@@ -151,28 +252,75 @@ final class CfmotoOutput {
+@@ -151,28 +255,76 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -250,6 +253,7 @@ index c8fcf80..0670c76 100644
                      do {
                          try conn.start()
                          guard active else { break }
++                        addrGoneWaits = 0
                          let size = conn.mediaSize
 +                        var vogeCapNote = ""
                          queue.sync {
@@ -284,7 +288,7 @@ index c8fcf80..0670c76 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +368,7 @@ final class CfmotoOutput {
+@@ -220,7 +372,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -293,7 +297,7 @@ index c8fcf80..0670c76 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -228,10 +376,33 @@ final class CfmotoOutput {
+@@ -228,10 +380,54 @@ final class CfmotoOutput {
                              if disconnectedSince == nil { disconnectedSince = now }
                              clearConnection(conn)
                              conn.close()
@@ -302,12 +306,34 @@ index c8fcf80..0670c76 100644
 +                            if let since = disconnectedSince, !profile.voge, reconnectExpired(since: since, now: now) { break }
 +                            var delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
                              retryAttempt += 1
-                             onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
+-                            onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
++                            // v33 修订m：25 款实车日志（17:02:40 起）里，熄火／热点消失后本机地址
++                            // 192.168.13.20 已从接口上消失，但 getifaddrs 还在报它，于是每隔 1–2 秒
++                            // 重建一次会话、立刻 49 失败，刷出成百行「0.0 秒会话」。这里退避并只提示。
++                            let errnoCode = (error as? TailingError).flatMap { err -> Int32? in
++                                if case .system(_, let code) = err { return code }
++                                return nil
++                            }
++                            let addressGone = errnoCode == EADDRNOTAVAIL
++                            addrGoneWaits = addressGone ? addrGoneWaits + 1 : 0
++                            let quietAddressGone = profile.voge && addressGone && addrGoneWaits >= 3
++                            if quietAddressGone {
++                                delay = 5
++                            } else {
++                                onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
++                            }
 +                            if profile.voge {
 +                                // 仪表热点掉了（手机离开仪表网段、或仪表自己关了热点）时，重连必然失败；
 +                                // 这里只等 Wi-Fi 回来，别把有限的 3 分钟耗在无意义的敲门上。
 +                                report("\(profile.label)链路已断，等待仪表热点恢复…")
-+                                if now - lastVogeWaitNotice >= 15 {
++                                if quietAddressGone {
++                                    // 地址已经不在接口上：报错文本没有意义，只提示该怎么做。
++                                    if now - lastAddrGoneNotice >= 15 {
++                                        lastAddrGoneNotice = now
++                                        onLog("\(profile.label)本机地址 \(attemptAddress) 已从 Wi-Fi 接口上消失（errno 49，第 \(addrGoneWaits) 次）：不再每 2 秒空转重建会话，等地址回来；必要时在 设置→无线局域网 关闭再打开 Wi-Fi")
++                                        report("\(profile.label)：仪表热点已断开，等待重新连上…")
++                                    }
++                                } else if now - lastVogeWaitNotice >= 15 {
 +                                    lastVogeWaitNotice = now
 +                                    let offline = Int(now - (disconnectedSince ?? now))
 +                                    onLog("\(profile.label)等待仪表 Wi-Fi 恢复：已 \(offline) 秒收不到仪表回连（不会自动停止，会一直等下去）")
@@ -329,7 +355,7 @@ index c8fcf80..0670c76 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -247,6 +418,32 @@ final class CfmotoOutput {
+@@ -247,6 +443,32 @@ final class CfmotoOutput {
  
          private var active: Bool { lock.withLock { !cancelled } }
  
@@ -362,7 +388,7 @@ index c8fcf80..0670c76 100644
          private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
              guard now - since >= 180 else { return false }
              onLog("\(profile.label)连续 3 分钟无法连接仪表，已自动停止以节省后台资源")
-@@ -255,8 +452,8 @@ final class CfmotoOutput {
+@@ -255,8 +477,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -373,7 +399,7 @@ index c8fcf80..0670c76 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +463,14 @@ final class CfmotoOutput {
+@@ -266,14 +488,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -390,7 +416,7 @@ index c8fcf80..0670c76 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +488,7 @@ final class CfmotoOutput {
+@@ -291,7 +513,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -399,7 +425,7 @@ index c8fcf80..0670c76 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +497,37 @@ final class CfmotoOutput {
+@@ -300,6 +522,37 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -437,7 +463,7 @@ index c8fcf80..0670c76 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -317,6 +545,34 @@ final class CfmotoOutput {
+@@ -317,6 +570,34 @@ final class CfmotoOutput {
                  return (true, false)
              }
              if firstFrame { onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）") }
@@ -472,7 +498,7 @@ index c8fcf80..0670c76 100644
              if needsKeyframe { requestKeyframe() }
              guard accepted else { return }
              queue.async { [self] in
-@@ -380,7 +636,8 @@ final class CfmotoOutput {
+@@ -380,7 +661,8 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -482,7 +508,7 @@ index c8fcf80..0670c76 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +668,17 @@ final class CfmotoOutput {
+@@ -411,6 +693,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -500,7 +526,7 @@ index c8fcf80..0670c76 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +697,43 @@ final class CfmotoOutput {
+@@ -429,20 +722,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
