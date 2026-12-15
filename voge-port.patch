@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..f1c3dd9 100644
+index c8fcf80..387714c 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -78,7 +78,7 @@ index c8fcf80..f1c3dd9 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -108,39 +138,58 @@ final class CfmotoOutput {
+@@ -108,39 +138,74 @@ final class CfmotoOutput {
          private var parameters = VideoParameterSets(codec: .h264)
          private var waitingForIDR = true
          private var latest: CVPixelBuffer?
@@ -125,6 +125,8 @@ index c8fcf80..f1c3dd9 100644
 +                let retryDelays = [0.4, 1.0, 2.0]
                  var disconnectedSince: TimeInterval?
 +                var lastVogeWaitNotice: TimeInterval = 0
++                var lastVogeSlowNotice: TimeInterval = 0
++                var lastVogeNoAddrNotice: TimeInterval = 0
                  let identityProvider: () throws -> TailingIdentity =
                      profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load
                  while active {
@@ -133,16 +135,30 @@ index c8fcf80..f1c3dd9 100644
 +                    if profile.voge {
 +                        // Wi-Fi 换网/断连重连后本地地址会变，继续拿旧地址 bind 会一直失败（errno 49 =
 +                        // 本地地址不存在），热点明明回来了也接不上。每次重连都按当前地址重建监听。
-+                        if let current = ReceiverConfiguration.wifiIPv4Address(), current != attemptAddress {
-+                            onLog("\(profile.label)本地地址已变化：\(attemptAddress) → \(current)，按新地址重建监听")
++                        // v33 修订i：以“当前有效地址”为准，配置里存的地址只当兜底。
++                        if let current = ReceiverConfiguration.wifiIPv4Address() {
++                            if current != attemptAddress {
++                                onLog("\(profile.label)本地地址已变化：\(attemptAddress) → \(current)，按新地址重建监听")
++                            }
 +                            attemptAddress = current
 +                            attemptTarget = PxcConnection.gateway(for: current) ?? attemptTarget
++                        } else {
++                            // v33 修订i：en0 没有 IPv4（典型是“还连着仪表热点但 DHCP 租约掉了”）时，
++                            // 建会话只会拿旧地址 bind 出 errno 49，白刷几百条敲门失败。这里只等地址回来。
++                            let now = ProcessInfo.processInfo.systemUptime
++                            if now - lastVogeNoAddrNotice >= 15 {
++                                lastVogeNoAddrNotice = now
++                                onLog("\(profile.label)本机当前没有 Wi-Fi IPv4 地址（热点已连但未取到 IP 时会出现）：等待重新获取地址，不按旧地址 \(attemptAddress) 盲敲")
++                            }
++                            report("\(profile.label)：手机未取得 Wi-Fi 地址，等待重新连上仪表热点…")
++                            sleepWhileActive(1.0)
++                            continue
 +                        }
 +                    }
                      if profile.pxcVariant == .ns150la, let since = disconnectedSince {
                          if reconnectExpired(since: since) { break }
                          guard let current = PxcConnection.ns150laRetryAddress(
-@@ -151,28 +200,67 @@ final class CfmotoOutput {
+@@ -151,28 +216,67 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -217,7 +233,7 @@ index c8fcf80..f1c3dd9 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +308,7 @@ final class CfmotoOutput {
+@@ -220,7 +324,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -226,8 +242,14 @@ index c8fcf80..f1c3dd9 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -232,6 +320,18 @@ final class CfmotoOutput {
-                             let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
+@@ -228,10 +332,33 @@ final class CfmotoOutput {
+                             if disconnectedSince == nil { disconnectedSince = now }
+                             clearConnection(conn)
+                             conn.close()
+-                            if let since = disconnectedSince, reconnectExpired(since: since, now: now) { break }
+-                            let delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
++                            if let since = disconnectedSince, !profile.voge, reconnectExpired(since: since, now: now) { break }
++                            var delay = retryDelays[min(retryAttempt, retryDelays.count - 1)]
                              retryAttempt += 1
                              onLog("\(profile.label)输出中断（\(error.localizedDescription)），\(String(format: "%.1f", delay)) 秒后自动重连（第 \(retryAttempt) 次）")
 +                            if profile.voge {
@@ -239,13 +261,24 @@ index c8fcf80..f1c3dd9 100644
 +                                    let offline = Int(now - (disconnectedSince ?? now))
 +                                    onLog("\(profile.label)等待仪表 Wi-Fi 恢复：已 \(offline) 秒收不到仪表回连，最多等 3 分钟")
 +                                }
++                                // v33 修订i：不再“3 分钟自动停止”。骑行中一停就得手动点启动，
++                                // 改成超过 3 分钟后降频到 30 秒一次继续等，并把该做的事写进状态栏。
++                                if let since = disconnectedSince, now - since >= 180 {
++                                    delay = 30
++                                    if now - lastVogeSlowNotice >= 60 {
++                                        lastVogeSlowNotice = now
++                                        let offline = Int(now - since)
++                                        onLog("\(profile.label)已 \(offline) 秒连不上仪表，降频到 30 秒一次继续重试（不再自动停止）")
++                                        report("\(profile.label)长时间连不上：请在 设置→无线局域网 关闭再打开 Wi-Fi")
++                                    }
++                                }
 +                                sleepWhileActive(delay)
 +                                continue
 +                            }
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -255,8 +355,8 @@ final class CfmotoOutput {
+@@ -255,8 +382,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -256,7 +289,7 @@ index c8fcf80..f1c3dd9 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +366,14 @@ final class CfmotoOutput {
+@@ -266,14 +393,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -273,7 +306,7 @@ index c8fcf80..f1c3dd9 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +391,7 @@ final class CfmotoOutput {
+@@ -291,7 +418,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -282,7 +315,7 @@ index c8fcf80..f1c3dd9 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +400,37 @@ final class CfmotoOutput {
+@@ -300,6 +427,37 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -320,7 +353,7 @@ index c8fcf80..f1c3dd9 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -317,6 +448,34 @@ final class CfmotoOutput {
+@@ -317,6 +475,34 @@ final class CfmotoOutput {
                  return (true, false)
              }
              if firstFrame { onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）") }
@@ -355,7 +388,7 @@ index c8fcf80..f1c3dd9 100644
              if needsKeyframe { requestKeyframe() }
              guard accepted else { return }
              queue.async { [self] in
-@@ -380,7 +539,8 @@ final class CfmotoOutput {
+@@ -380,7 +566,8 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -365,7 +398,7 @@ index c8fcf80..f1c3dd9 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +571,17 @@ final class CfmotoOutput {
+@@ -411,6 +598,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -383,7 +416,7 @@ index c8fcf80..f1c3dd9 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +600,43 @@ final class CfmotoOutput {
+@@ -429,20 +627,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -1690,10 +1723,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..f082fb7
+index 0000000..127e7fc
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1512 @@
+@@ -0,0 +1,1528 @@
 +import Foundation
 +
 +/// 仪表校时策略（v19）。
@@ -2010,6 +2043,9 @@ index 0000000..f082fb7
 +        let packages = ["com.jczy.voge", Identity.package]
 +        var attempt = 0
 +        var index = 0
++        /// v33 修订i：连续“本机地址不可绑定”（errno 49）计数。
++        /// 热点还在、但手机 DHCP 租约掉了时会出现，以前会 2 秒一次敲满 3 分钟、刷 126 条失败。
++        var bindFailures = 0
 +        while true {
 +            condition.lock()
 +            let broken = closed || failure != nil
@@ -2046,6 +2082,19 @@ index 0000000..f082fb7
 +                log("\(dashboard) 敲门#\(attempt) \(target):\(Port.probe) \(package) 失败：\(error.localizedDescription)")
 +                // v33 修订g：bind 失败（49/65）通常是本机地址已被换网作废，先看地址再决定要不要继续敲。
 +                if refreshLocalAddressIfNeeded() { socket.close(); break }
++                // v33 修订i：地址没变、但连续 20 次都绑不上，就是“热点还在、手机没有可用 IP”。
++                // 这时继续敲没有意义，交给上层去等地址回来（会打印可执行的提示）。
++                let bindFailed = (error as? TailingError).flatMap { err -> Int32? in
++                    if case .system(_, let code) = err { return code }
++                    return nil
++                } == EADDRNOTAVAIL
++                if bindFailed { bindFailures += 1 } else { bindFailures = 0 }
++                if bindFailures >= 20 {
++                    log("\(dashboard) 连续 \(bindFailures) 次本机地址 \(localIP) 不可绑定（errno 49）：热点可能还连着但手机没拿到 IP，停止盲敲，等重新获取地址")
++                    socket.close()
++                    fail(TailingError.protocolFailure(CWL("本机地址 {1} 连续 {2} 次不可绑定（手机未取得 Wi-Fi IP），请在 设置→无线局域网 关闭再打开 Wi-Fi", [localIP, String(bindFailures)])))
++                    break
++                }
 +            }
 +            // v15：10930 是仪表判断"手机还在线"的锚点，推流期间断了也必须立刻重建，
 +            // 老逻辑一套上画面就退出保活，仪表 2 分钟后照样把会话踢掉（投屏两分钟断一次）。
