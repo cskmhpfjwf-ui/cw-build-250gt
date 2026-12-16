@@ -2082,6 +2082,132 @@ index e20cdee..83b5d21 100644
 +        picker.dismiss(animated: true)
 +    }
 +}
+diff --git a/App/RunHealthMonitor.swift b/App/RunHealthMonitor.swift
+new file mode 100644
+index 0000000..9d75bce
+--- /dev/null
++++ b/App/RunHealthMonitor.swift
+@@ -0,0 +1,119 @@
++import Foundation
++import UIKit
++import os
++
++/// v33 修订r：进程存活取证。
++///
++/// 背景：实车日志 10:02:19 断在半行 —— 没有「输出中断」、没有「压测指标」、没有「Wi-Fi 自动停止」，
++/// 一分钟后才是冷启动。这说明是 App 进程被系统结束（或崩溃），可日志里没有任何退出原因，
++/// 事后完全无法区分「被系统杀掉」「崩溃」「被车主手动划掉」。
++///
++/// 做法：
++/// 1. 启动时写 `running.lock`，正常退出时删掉；下次启动如果还在，就能确定上次是异常终止。
++/// 2. 每 10 秒把心跳时间戳写进 `heartbeat.txt`，异常终止时能确切知道进程最后活到哪一刻。
++/// 3. 挂 NSUncaughtExceptionHandler，崩溃时把异常名、原因和栈头几行写进日志。
++/// 4. 内存警告单独记一条，并带上当前可用内存 —— 被 jetsam 杀掉前通常会先来这个警告。
++enum RunHealthMonitor {
++    private static let queue = DispatchQueue(label: "CarWithin.run-health", qos: .utility)
++    private static var heartbeatTimer: DispatchSourceTimer?
++    private static var installed = false
++
++    private static var runtimeDirectory: URL {
++        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
++            .appendingPathComponent("Diagnostics", isDirectory: true)
++            .appendingPathComponent("Runtime", isDirectory: true)
++    }
++
++    private static var lockURL: URL { runtimeDirectory.appendingPathComponent("running.lock") }
++    private static var heartbeatURL: URL { runtimeDirectory.appendingPathComponent("heartbeat.txt") }
++
++    /// App 启动时调用一次：先看上一轮有没有正常收尾，再登记本轮。
++    static func beginRun(buildStamp: String) {
++        let previousLock = (try? String(contentsOf: lockURL, encoding: .utf8))?
++            .trimmingCharacters(in: .whitespacesAndNewlines)
++        let previousBeat = (try? String(contentsOf: heartbeatURL, encoding: .utf8))?
++            .trimmingCharacters(in: .whitespacesAndNewlines)
++
++        if let previousLock, !previousLock.isEmpty {
++            let beat = previousBeat.flatMap { $0.isEmpty ? nil : $0 } ?? "无心跳记录"
++            LocalDiagnosticLog.append("【运行取证】上次运行异常终止（没有走正常退出）：上次启动 \(previousLock)，最后一次心跳 \(beat)")
++        }
++
++        installCrashHandlerIfNeeded()
++
++        let now = Self.stamp()
++        queue.async {
++            do {
++                try FileManager.default.createDirectory(at: runtimeDirectory, withIntermediateDirectories: true)
++                try "\(now)|\(buildStamp)".write(to: lockURL, atomically: true, encoding: .utf8)
++                try now.write(to: heartbeatURL, atomically: true, encoding: .utf8)
++            } catch { /* 取证失败不能影响投屏 */ }
++        }
++        startHeartbeat()
++        LocalDiagnosticLog.append("【运行取证】本次启动 \(now)｜构建 \(buildStamp)｜可用内存 \(availableMemoryText())")
++    }
++
++    /// 正常退出（用户关闭 App、系统正常回收）时调用：删掉标记，下次启动就不会误报异常终止。
++    static func finishRun(reason: String) {
++        heartbeatTimer?.cancel()
++        heartbeatTimer = nil
++        queue.sync {
++            try? FileManager.default.removeItem(at: lockURL)
++        }
++        LocalDiagnosticLog.append("【运行取证】正常退出：\(reason)")
++    }
++
++    /// 内存警告：被系统因内存压力杀掉之前通常先来这一条。
++    static func memoryWarning(source: String) {
++        LocalDiagnosticLog.append("【运行取证】收到内存警告（\(source)）：可用内存 \(availableMemoryText())")
++    }
++
++    /// 当前进程可用内存（字节）。拿不到时返回 -1。
++    static func availableMemoryBytes() -> Int64 {
++        if #available(iOS 13.0, *) {
++            return Int64(os_proc_available_memory())
++        }
++        return -1
++    }
++
++    static func availableMemoryText() -> String {
++        let bytes = availableMemoryBytes()
++        guard bytes > 0 else { return "未知" }
++        return "\(bytes / 1024 / 1024) MB"
++    }
++
++    private static func startHeartbeat() {
++        heartbeatTimer?.cancel()
++        let timer = DispatchSource.makeTimerSource(queue: queue)
++        timer.schedule(deadline: .now() + 10, repeating: 10)
++        timer.setEventHandler {
++            try? Self.stamp().write(to: heartbeatURL, atomically: true, encoding: .utf8)
++        }
++        timer.resume()
++        heartbeatTimer = timer
++    }
++
++    private static func installCrashHandlerIfNeeded() {
++        guard !installed else { return }
++        installed = true
++        NSSetUncaughtExceptionHandler { exception in
++            let stack = Thread.callStackSymbols.prefix(14).joined(separator: "\n")
++            let text = """
++            【运行取证】未捕获异常：\(exception.name.rawValue)
++            原因：\(exception.reason ?? "-")
++            栈：
++            \(stack)
++            """
++            LocalDiagnosticLog.append(text)
++            // 例外兜底：崩溃时把内容也留在上次心跳旁边，方便崩溃后第一时间看到。
++            let url = runtimeDirectory.appendingPathComponent("last-crash.txt")
++            try? text.write(to: url, atomically: true, encoding: .utf8)
++        }
++    }
++
++    private static func stamp() -> String {
++        let formatter = DateFormatter()
++        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
++        return formatter.string(from: Date())
++    }
++}
+\ No newline at end of file
 diff --git a/App/TailingSocket.swift b/App/TailingSocket.swift
 index 1179902..4e7d433 100644
 --- a/App/TailingSocket.swift
