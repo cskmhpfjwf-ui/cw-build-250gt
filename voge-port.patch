@@ -1063,7 +1063,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..64aa438 100644
+index e20cdee..825af53 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1211,7 +1211,7 @@ index e20cdee..64aa438 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "k-o-49"
++    static let buildStamp = "k-p-49"
 +    private let wifiAutoStopSwitch = UISwitch()
 +    /// 等待网络期间已提示过的 SSID，避免每 4 秒刷一行日志。
 +    private var deferredAutoStartSSID: String?
@@ -1319,7 +1319,7 @@ index e20cdee..64aa438 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin v33 修订o · 自动启停 / 会话在线不敲 10930 / 断网退避 / 最近 Wi-Fi 列表可弹出 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin v33 修订p · 自动启停 / 非仪表网段不空敲 / 敲门退避不误报 · 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -1479,7 +1479,7 @@ index e20cdee..64aa438 100644
              DispatchQueue.main.async { [weak self] in
                  guard let self else { return }
                  self.instrumentAutoStartProbing = false
-@@ -2113,11 +2324,160 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2113,11 +2324,172 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
                        UIApplication.shared.applicationState == .active, self.presentedViewController == nil,
                        self.instrumentAutoStartEndpoint()?.key == endpoint.key else { return }
                  self.instrumentAutoStartSuppressed = endpoint.key
@@ -1520,6 +1520,18 @@ index e20cdee..64aa438 100644
 +        if running { return }
 +        guard identity != nil else {
 +            log(CWL("Wi-Fi 自动启动：已连上 {1}，但还没有 MFi 身份，无法启动", [ssid]))
++            wifiAutoStart.resetTrigger()
++            return
++        }
++        // v33 修订p：只命中 Wi-Fi 名字还不够。家里路由器叫 CMCC-92JC 时照样会命中（车主可能
++        // 把名字填成 * 或逗号列表），结果是建一轮会话、敲 6 次 192.168.1.1、零帧，白折腾 6 秒。
++        // 真连过仪表就把它的 /24 记在 vogeInstrumentSubnetPrefix 里，本机地址不在那个网段
++        // 就明确不启动（手动启动不受影响，车主真想试可以自己点）。
++        if let profile = outputMode.motorcycleProfile, profile.voge,
++           let recorded = VogeNet.recordedSubnet,
++           let current = ReceiverConfiguration.wifiIPv4Address(),
++           VogeNet.subnetPrefix(current) != recorded {
++            log(CWL("Wi-Fi 自动启动：{1} 不是仪表网段（本机 {2}，仪表在 {3}.x），不自动启动", [ssid, current, recorded]))
 +            wifiAutoStart.resetTrigger()
 +            return
 +        }
@@ -1641,7 +1653,7 @@ index e20cdee..64aa438 100644
      @objc private func modeChanged() {
          ensureInstrumentAutoStartTimer()
          if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
-@@ -2181,6 +2541,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2181,6 +2553,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zeehoAE4iFrameRateControl.isEnabled = value
          zeehoAE4iBitrateControl.isEnabled = value
          zeehoAE4iEncodeProfileControl.isEnabled = value
@@ -1650,7 +1662,7 @@ index e20cdee..64aa438 100644
          cfmotoAddressField.isEnabled = value
          ninebotAddressField.isEnabled = value
          ninebot43AddressField.isEnabled = value
-@@ -2205,10 +2567,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2205,10 +2579,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              log("极核仪表继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
              return
          }
@@ -1666,7 +1678,7 @@ index e20cdee..64aa438 100644
          DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
              self?.checkForUpdates(manual: false)
          }
-@@ -2340,6 +2706,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2340,6 +2718,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      }
      @objc private func foregrounded() {
          ensureInstrumentAutoStartTimer()
@@ -1674,7 +1686,7 @@ index e20cdee..64aa438 100644
          refreshNetworkAddresses()
          guard running else {
              if !waitingForNetwork { modeChanged() }
-@@ -2351,6 +2718,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2351,6 +2730,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      @objc private func backgrounded() {
          instrumentAutoStartGeneration = UUID()
          instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
@@ -1682,7 +1694,7 @@ index e20cdee..64aa438 100644
          updateCheckTask?.cancel()
          receiverBrowser.stop()
          guard running else { return }
-@@ -2391,7 +2759,7 @@ extension ReceiverViewController {
+@@ -2391,7 +2771,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -1691,7 +1703,7 @@ index e20cdee..64aa438 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2449,6 +2817,20 @@ extension ReceiverViewController {
+@@ -2449,6 +2829,20 @@ extension ReceiverViewController {
          pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
          keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
          keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
@@ -1712,7 +1724,7 @@ index e20cdee..64aa438 100644
          let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
          let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
          let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
-@@ -2479,6 +2861,17 @@ extension ReceiverViewController {
+@@ -2479,6 +2873,17 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -1730,7 +1742,7 @@ index e20cdee..64aa438 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +2973,25 @@ extension ReceiverViewController {
+@@ -2580,6 +2985,25 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -1756,7 +1768,7 @@ index e20cdee..64aa438 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3021,6 +3433,17 @@ extension ReceiverViewController {
+@@ -3021,6 +3445,17 @@ extension ReceiverViewController {
                  SettingsSection("电池", [
                      .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                  ]),
@@ -1774,7 +1786,7 @@ index e20cdee..64aa438 100644
                  SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
                      .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                      .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
-@@ -3047,9 +3470,19 @@ extension ReceiverViewController {
+@@ -3047,9 +3482,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -1797,7 +1809,7 @@ index e20cdee..64aa438 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +3984,17 @@ extension ReceiverViewController {
+@@ -3551,6 +3996,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -1815,7 +1827,7 @@ index e20cdee..64aa438 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3886,8 +4330,8 @@ extension ReceiverViewController {
+@@ -3886,8 +4342,8 @@ extension ReceiverViewController {
      }
  
      private func experimentSections() -> [SettingsSection] {
@@ -1826,7 +1838,7 @@ index e20cdee..64aa438 100644
          ])
          var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
-@@ -3922,8 +4366,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4378,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -1861,7 +1873,7 @@ index e20cdee..64aa438 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4597,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4609,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
@@ -2024,11 +2036,33 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..7582fee
+index 0000000..5dbbf22
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1588 @@
+@@ -0,0 +1,1650 @@
 +import Foundation
++
++/// v33 修订p：仪表网段的公共存取（原来只藏在 CfmotoOutput.Session 里，private，别处拿不到）。
++/// 记录的是"真的连上过仪表的那个 /24"，用来判断手机当前还在不在仪表热点上。
++enum VogeNet {
++    static let instrumentSubnetKey = "vogeInstrumentSubnetPrefix"
++
++    static var recordedSubnet: String? {
++        UserDefaults.standard.string(forKey: instrumentSubnetKey)
++    }
++
++    static func subnetPrefix(_ address: String) -> String? {
++        let parts = address.split(separator: ".").map(String.init)
++        guard parts.count == 4 else { return nil }
++        return parts.prefix(3).joined(separator: ".")
++    }
++
++    /// 当前 Wi-Fi 地址是否落在记录过的仪表网段里；没记录过（第一次用）返回 true，按老逻辑走。
++    static func onInstrumentSubnet(_ address: String) -> Bool {
++        guard let recorded = recordedSubnet, let prefix = subnetPrefix(address) else { return true }
++        return prefix == recorded
++    }
++}
 +
 +/// 仪表校时策略（v19）。
 +///
@@ -2203,6 +2237,8 @@ index 0000000..7582fee
 +    private var receivedTimeRequest = false
 +    /// v23：10930 被仪表主动关掉后只提示一次，之后静默慢探测，避免每 10 秒一条"会被踢投屏"的假告警。
 +    private var probeQuietLogged = false
++    /// v33 修订p：本机不在仪表网段时跳过敲门，只提示一次。
++    private var probeOffNetLogged = false
 +    private var timeSyncWindowStarted = false
 +    /// v25：对时取证。会话结束时报一条"本会话收到几次校时请求、最后一次回了什么"，
 +    /// 用来对齐"退出投屏后 Tbox 变 2022"到底是不是我们写进去的。
@@ -2358,6 +2394,13 @@ index 0000000..7582fee
 +        /// v33 修订j：连续“仪表 SYN 无响应”计数（连接超时，不是 49 也不是 61）。
 +        /// 24 款掉线后仪表整体不理 TCP，继续 1 秒一次猛敲只是噪声，还会刷满"2 分钟后踢投屏"的告警。
 +        var timeouts = 0
++        /// v33 修订p：连续敲门失败次数，用来退避（家里 Wi-Fi 上会连敲二十几次，全刷日志）。
++        var knockFails = 0
++        /// v33 修订p：本轮真的把 10930 保活挂起来过。没挂过就失败，只是"这台网里没有仪表"，
++        /// 不该报「保活断开，仪表 2 分钟后会踢掉投屏」——21:27 那段每 10 秒刷一条就是误报。
++        var hadAliveProbe = false
++        /// v33 修订p：不在仪表网段时累计跳过的轮数，超过 30（约 60 秒）放一次手敲，防记录过期。
++        var offNetSkips = 0
 +        while true {
 +            condition.lock()
 +            let broken = closed || failure != nil
@@ -2380,6 +2423,29 @@ index 0000000..7582fee
 +            }
 +            probePausedLogged = false
 +            if refreshLocalAddressIfNeeded() { break }
++            // v33 修订p：手动启动时也可能是在家里那张网（21:27 车主就在 192.168.1.x 上手点了一次，
++            // 结果连敲 26 次 61/49、刷了三十多行）。真连过仪表就记住它的 /24，本机不在那个网段
++            // 一个包都不发，只提示一次；连续 30 轮（约 60 秒）才放开一次，防记录过期。
++            if let recorded = VogeNet.recordedSubnet,
++               let prefix = VogeNet.subnetPrefix(localIP), prefix != recorded {
++                offNetSkips += 1
++                if offNetSkips < 30 {
++                    if !probeOffNetLogged {
++                        probeOffNetLogged = true
++                        log("\(dashboard) 本机地址 \(localIP) 不在仪表网段（仪表在 \(recorded).x）：这是别的 Wi-Fi，不敲门，等回到仪表热点")
++                    }
++                    Thread.sleep(forTimeInterval: 2.0)
++                    continue
++                }
++                log("\(dashboard) 已连续 \(offNetSkips) 轮不在仪表网段（记录 \(recorded)），放开一次手敲，防记录过期")
++                offNetSkips = 0
++            } else {
++                if probeOffNetLogged {
++                    probeOffNetLogged = false
++                    offNetSkips = 0
++                    log("\(dashboard) 已回到仪表网段 \(VogeNet.subnetPrefix(localIP) ?? "-").x，恢复敲门")
++                }
++            }
 +            attempt += 1
 +            let package = packages[index % packages.count]
 +            index += 1
@@ -2405,8 +2471,12 @@ index 0000000..7582fee
 +                // 关键：真实 CarWith 连上 10930 后是一直挂着的（2 秒一次 0x70000000）。
 +                // 我们原来读完应答就关，仪表约 2 分钟后判定手机离线，把 10922 会话踢掉
 +                // （实车表现为"投屏 2 分多钟断一次，几秒后重连"）。
++                hadAliveProbe = true
++                knockFails = 0
++                offNetSkips = 0
 +                try holdProbe(socket)
 +            } catch {
++                knockFails += 1
 +                log("\(dashboard) 敲门#\(attempt) \(target):\(Port.probe) \(package) 失败：\(error.localizedDescription)")
 +                // v33 修订g：bind 失败（49/65）通常是本机地址已被换网作废，先看地址再决定要不要继续敲。
 +                if refreshLocalAddressIfNeeded() { socket.close(); break }
@@ -2449,13 +2519,17 @@ index 0000000..7582fee
 +                    if !quietAlreadyLogged {
 +                        log("\(dashboard) 10930 已被仪表主动关闭（10922 会话已建立，仪表不再监听敲门口）：改为 30 秒静默探测，不再告警、不再猛敲")
 +                    }
-+                } else if timeouts < 5 {
++                } else if timeouts < 5, hadAliveProbe, knockFails <= 3 {
 +                    // v33 修订j：仪表整体无响应时只提示一次（见上面的引导），不再每轮刷一条假告警。
++                    // v33 修订p：只有真的挂起过保活才谈得上"断开"。刚起会话就 61/49 连不上，
++                    // 说明这张网里根本没有仪表，不该吓唬车主"2 分钟后踢掉投屏"。
 +                    alert("probe", "10930 保活连接断开：仪表会在约 2 分钟后判定手机离线并踢掉投屏；已立即重连保活")
 +                }
 +            }
 +            socket.close()
-+            let pause: TimeInterval = !stillAlive ? 2.5 : (sessionUp ? 30 : (timeouts >= 5 ? 5.0 : 1.0))
++            // v33 修订p：敲门连续失败要退避（1 秒 → 3 秒 → 5 秒），别在家用网里 1 秒一条刷屏。
++            let knockBackoff: TimeInterval = knockFails >= 10 ? 5.0 : (knockFails >= 3 ? 3.0 : 1.0)
++            let pause: TimeInterval = !stillAlive ? 2.5 : (sessionUp ? 30 : (timeouts >= 5 ? 5.0 : knockBackoff))
 +            Thread.sleep(forTimeInterval: pause)
 +        }
 +    }
@@ -3618,10 +3692,10 @@ index 0000000..7582fee
 +}
 diff --git a/App/WiFiAutoStartService.swift b/App/WiFiAutoStartService.swift
 new file mode 100644
-index 0000000..542097c
+index 0000000..82bc718
 --- /dev/null
 +++ b/App/WiFiAutoStartService.swift
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,213 @@
 +import Foundation
 +import NetworkExtension
 +
@@ -3802,8 +3876,14 @@ index 0000000..542097c
 +            return
 +        }
 +        if !current.isEmpty {
-+            // 明确换到了别的 Wi-Fi：立刻停，不用等。
-+            finishLeave(reason: CWL("已从「{1}」切到「{2}」", [matched, current]), nowOn: current)
++            // v33 修订p：名字没变却走到这里，说明车主把预设列表改掉了（当前网已不在列表里）。
++            // 以前会打出「已从「CMCC-92JC」切到「CMCC-92JC」」这种自相矛盾的日志，看着像误停。
++            if current == matched {
++                finishLeave(reason: CWL("预设已不含「{1}」，停止投屏", [matched]), nowOn: current)
++            } else {
++                // 明确换到了别的 Wi-Fi：立刻停，不用等。
++                finishLeave(reason: CWL("已从「{1}」切到「{2}」", [matched, current]), nowOn: current)
++            }
 +            return
 +        }
 +        // 读不到名字：可能真断开，也可能定位权限被收回，容忍三个轮询周期（约 12 秒）。
