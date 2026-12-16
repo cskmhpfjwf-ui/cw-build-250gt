@@ -1,5 +1,5 @@
 diff --git a/App/AppDelegate.swift b/App/AppDelegate.swift
-index e228e31..bf4f088 100644
+index e228e31..7e01632 100644
 --- a/App/AppDelegate.swift
 +++ b/App/AppDelegate.swift
 @@ -2,6 +2,20 @@ import UIKit
@@ -7,7 +7,7 @@ index e228e31..bf4f088 100644
  @main
  final class AppDelegate: UIResponder, UIApplicationDelegate {
 +    // v33 修订r：进程存活取证。启动登记 + 崩溃兜底 + 内存警告，异常终止下次启动就能看出来。
-+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
++    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
 +        RunHealthMonitor.beginRun(buildStamp: ReceiverViewController.buildStamp)
 +        return true
 +    }
@@ -2084,13 +2084,12 @@ index e20cdee..83b5d21 100644
 +}
 diff --git a/App/RunHealthMonitor.swift b/App/RunHealthMonitor.swift
 new file mode 100644
-index 0000000..9d75bce
+index 0000000..65368e7
 --- /dev/null
 +++ b/App/RunHealthMonitor.swift
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,116 @@
 +import Foundation
 +import UIKit
-+import os
 +
 +/// v33 修订r：进程存活取证。
 +///
@@ -2135,8 +2134,8 @@ index 0000000..9d75bce
 +        queue.async {
 +            do {
 +                try FileManager.default.createDirectory(at: runtimeDirectory, withIntermediateDirectories: true)
-+                try "\(now)|\(buildStamp)".write(to: lockURL, atomically: true, encoding: .utf8)
-+                try now.write(to: heartbeatURL, atomically: true, encoding: .utf8)
++                do { try "\(now)|\(buildStamp)".write(to: lockURL, atomically: true, encoding: .utf8) } catch { }
++                do { try now.write(to: heartbeatURL, atomically: true, encoding: .utf8) } catch { }
 +            } catch { /* 取证失败不能影响投屏 */ }
 +        }
 +        startHeartbeat()
@@ -2148,7 +2147,7 @@ index 0000000..9d75bce
 +        heartbeatTimer?.cancel()
 +        heartbeatTimer = nil
 +        queue.sync {
-+            try? FileManager.default.removeItem(at: lockURL)
++            do { try FileManager.default.removeItem(at: lockURL) } catch { }
 +        }
 +        LocalDiagnosticLog.append("【运行取证】正常退出：\(reason)")
 +    }
@@ -2158,18 +2157,15 @@ index 0000000..9d75bce
 +        LocalDiagnosticLog.append("【运行取证】收到内存警告（\(source)）：可用内存 \(availableMemoryText())")
 +    }
 +
-+    /// 当前进程可用内存（字节）。拿不到时返回 -1。
-+    static func availableMemoryBytes() -> Int64 {
-+        if #available(iOS 13.0, *) {
-+            return Int64(os_proc_available_memory())
-+        }
-+        return -1
++    /// 设备物理内存（字节）。不用 os_proc_available_memory()，那套符号在不同 SDK 上可用性不一致。
++    static func physicalMemoryBytes() -> Int64 {
++        Int64(ProcessInfo.processInfo.physicalMemory)
 +    }
 +
 +    static func availableMemoryText() -> String {
-+        let bytes = availableMemoryBytes()
++        let bytes = physicalMemoryBytes()
 +        guard bytes > 0 else { return "未知" }
-+        return "\(bytes / 1024 / 1024) MB"
++        return "设备内存 \(bytes / 1024 / 1024 / 1024) GB"
 +    }
 +
 +    private static func startHeartbeat() {
@@ -2177,7 +2173,8 @@ index 0000000..9d75bce
 +        let timer = DispatchSource.makeTimerSource(queue: queue)
 +        timer.schedule(deadline: .now() + 10, repeating: 10)
 +        timer.setEventHandler {
-+            try? Self.stamp().write(to: heartbeatURL, atomically: true, encoding: .utf8)
++            let now = Self.stamp()
++            do { try now.write(to: heartbeatURL, atomically: true, encoding: .utf8) } catch { }
 +        }
 +        timer.resume()
 +        heartbeatTimer = timer
@@ -2197,7 +2194,7 @@ index 0000000..9d75bce
 +            LocalDiagnosticLog.append(text)
 +            // 例外兜底：崩溃时把内容也留在上次心跳旁边，方便崩溃后第一时间看到。
 +            let url = runtimeDirectory.appendingPathComponent("last-crash.txt")
-+            try? text.write(to: url, atomically: true, encoding: .utf8)
++            do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { }
 +        }
 +    }
 +
