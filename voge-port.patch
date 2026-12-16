@@ -2084,10 +2084,10 @@ index e20cdee..83b5d21 100644
 +}
 diff --git a/App/RunHealthMonitor.swift b/App/RunHealthMonitor.swift
 new file mode 100644
-index 0000000..65368e7
+index 0000000..227a1f7
 --- /dev/null
 +++ b/App/RunHealthMonitor.swift
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,125 @@
 +import Foundation
 +import UIKit
 +
@@ -2183,19 +2183,28 @@ index 0000000..65368e7
 +    private static func installCrashHandlerIfNeeded() {
 +        guard !installed else { return }
 +        installed = true
++        // 注意：NSSetUncaughtExceptionHandler 要的是 C 函数指针，闭包里不能捕获任何上下文
++        // （连隐式的 Self 都算捕获，第一次编译就是栽在这：a C function pointer cannot be formed
++        // from a closure that captures context）。所以这里只留一句显式调用，活儿挪到静态方法里做。
 +        NSSetUncaughtExceptionHandler { exception in
-+            let stack = Thread.callStackSymbols.prefix(14).joined(separator: "\n")
-+            let text = """
-+            【运行取证】未捕获异常：\(exception.name.rawValue)
-+            原因：\(exception.reason ?? "-")
-+            栈：
-+            \(stack)
-+            """
-+            LocalDiagnosticLog.append(text)
-+            // 例外兜底：崩溃时把内容也留在上次心跳旁边，方便崩溃后第一时间看到。
-+            let url = runtimeDirectory.appendingPathComponent("last-crash.txt")
-+            do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { }
++            RunHealthMonitor.recordCrash(
++                name: exception.name.rawValue,
++                reason: exception.reason ?? "-",
++                stack: Thread.callStackSymbols.prefix(14).joined(separator: "\n"))
 +        }
++    }
++
++    /// 崩溃落盘：滚动日志一条 + Runtime/last-crash.txt 一份。
++    static func recordCrash(name: String, reason: String, stack: String) {
++        let text = """
++        【运行取证】未捕获异常：\(name)
++        原因：\(reason)
++        栈：
++        \(stack)
++        """
++        LocalDiagnosticLog.append(text)
++        let url = runtimeDirectory.appendingPathComponent("last-crash.txt")
++        do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { }
 +    }
 +
 +    private static func stamp() -> String {
