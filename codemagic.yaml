@@ -54,8 +54,8 @@ workflows:
 
       - name: 编译（关闭代码签名）
         script: |
-          set -e
           cd upstream
+          set +e
           xcodebuild \
             -project TDSCarKit.xcodeproj \
             -scheme TDSCarKit \
@@ -68,7 +68,14 @@ workflows:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS="" \
             DEVELOPMENT_TEAM="" \
-            build
+            build > /tmp/build.log 2>&1
+          STATUS=$?
+          echo "=== xcodebuild 退出码 $STATUS ==="
+          # 把报错行单独留成产物，UI 日志看不全时直接下 xcode-errors.txt
+          grep -nE "error:|cannot find|ambiguous|not permitted|does not exist" /tmp/build.log | head -60 > "$CM_BUILD_DIR/xcode-errors.txt" || true
+          tail -60 /tmp/build.log >> "$CM_BUILD_DIR/xcode-errors.txt"
+          cat "$CM_BUILD_DIR/xcode-errors.txt"
+          exit $STATUS
 
       - name: 打包未签名 IPA
         script: |
@@ -146,3 +153,4 @@ workflows:
 
     artifacts:
       - CarWithin-VOGE-unsigned.ipa
+      - xcode-errors.txt
