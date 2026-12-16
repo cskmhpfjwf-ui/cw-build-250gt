@@ -1,3 +1,37 @@
+diff --git a/App/AppDelegate.swift b/App/AppDelegate.swift
+index e228e31..bf4f088 100644
+--- a/App/AppDelegate.swift
++++ b/App/AppDelegate.swift
+@@ -2,6 +2,20 @@ import UIKit
+ 
+ @main
+ final class AppDelegate: UIResponder, UIApplicationDelegate {
++    // v33 修订r：进程存活取证。启动登记 + 崩溃兜底 + 内存警告，异常终止下次启动就能看出来。
++    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
++        RunHealthMonitor.beginRun(buildStamp: ReceiverViewController.buildStamp)
++        return true
++    }
++
++    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
++        RunHealthMonitor.memoryWarning(source: "AppDelegate")
++    }
++
++    func applicationWillTerminate(_ application: UIApplication) {
++        RunHealthMonitor.finishRun(reason: "applicationWillTerminate")
++    }
++
+     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession,
+                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+         let configuration = UISceneConfiguration(name: "Receiver", sessionRole: connectingSceneSession.role)
+@@ -27,4 +41,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+         window.makeKeyAndVisible()
+         self.window = window
+     }
++
++    func sceneDidDisconnect(_ scene: UIScene) {
++        RunHealthMonitor.finishRun(reason: "sceneDidDisconnect")
++    }
+ }
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
 index c8fcf80..4842e4a 100644
 --- a/App/CfmotoOutput.swift
@@ -1082,7 +1116,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..b93b404 100644
+index e20cdee..83b5d21 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1230,7 +1264,7 @@ index e20cdee..b93b404 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "k-q-49"
++    static let buildStamp = "k-r-49"
 +    private let wifiAutoStopSwitch = UISwitch()
 +    /// 等待网络期间已提示过的 SSID，避免每 4 秒刷一行日志。
 +    private var deferredAutoStartSSID: String?
@@ -1349,7 +1383,7 @@ index e20cdee..b93b404 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin v33 修订q · 自动启停（手动启动也跟踪离开）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin v33 修订r · 异常退出取证 / 自动启停去空报 · 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -1696,7 +1730,21 @@ index e20cdee..b93b404 100644
          cfmotoAddressField.isEnabled = value
          ninebotAddressField.isEnabled = value
          ninebot43AddressField.isEnabled = value
-@@ -2205,10 +2593,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2191,6 +2579,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+         zxmotoPortField.isEnabled = value
+         carLifeAddressField.isEnabled = value
+     }
++    override func didReceiveMemoryWarning() {
++        super.didReceiveMemoryWarning()
++        // v33 修订r：被系统因内存压力杀掉之前通常先来这条，记下当时的可用内存。
++        RunHealthMonitor.memoryWarning(source: "ReceiverViewController")
++        log(CWL("【运行取证】收到内存警告：可用内存 {1}", [RunHealthMonitor.availableMemoryText()]))
++    }
++
+     @objc private func willResignActive() {
+         guard running else { return }
+         // Normally already running; retry if foreground activation failed.
+@@ -2205,10 +2600,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              log("极核仪表继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
              return
          }
@@ -1712,7 +1760,7 @@ index e20cdee..b93b404 100644
          DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
              self?.checkForUpdates(manual: false)
          }
-@@ -2340,6 +2732,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2340,6 +2739,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      }
      @objc private func foregrounded() {
          ensureInstrumentAutoStartTimer()
@@ -1720,7 +1768,7 @@ index e20cdee..b93b404 100644
          refreshNetworkAddresses()
          guard running else {
              if !waitingForNetwork { modeChanged() }
-@@ -2351,6 +2744,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2351,6 +2751,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      @objc private func backgrounded() {
          instrumentAutoStartGeneration = UUID()
          instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
@@ -1728,7 +1776,7 @@ index e20cdee..b93b404 100644
          updateCheckTask?.cancel()
          receiverBrowser.stop()
          guard running else { return }
-@@ -2391,7 +2785,7 @@ extension ReceiverViewController {
+@@ -2391,7 +2792,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -1737,7 +1785,7 @@ index e20cdee..b93b404 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2449,6 +2843,20 @@ extension ReceiverViewController {
+@@ -2449,6 +2850,25 @@ extension ReceiverViewController {
          pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
          keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
          keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
@@ -1749,6 +1797,11 @@ index e20cdee..b93b404 100644
 +        wifiAutoStartField.placeholder = CWL("如 VOGE，多个用逗号")
 +        wifiAutoStartField.addTarget(self, action: #selector(wifiAutoStartPatternChanged), for: .editingChanged)
 +        wifiAutoStart.onMatch = { [weak self] ssid in self?.handleWiFiAutoStart(ssid) }
++        // v33 修订r：没在投屏时离开热点，不要再打「Wi-Fi 自动停止…停止投屏」（09:58:25 那种空报）。
++        wifiAutoStart.isSessionActive = { [weak self] in
++            guard let self else { return false }
++            return self.running || self.waitingForNetwork
++        }
 +        wifiAutoStart.onLeave = { [weak self] ssid in self?.handleWiFiAutoLeave(ssid) }
 +        wifiAutoStart.onLog = { [weak self] message in self?.log(message) }
 +        wifiAutoStart.onChange = { [weak self] in
@@ -1758,7 +1811,7 @@ index e20cdee..b93b404 100644
          let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
          let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
          let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
-@@ -2479,6 +2887,17 @@ extension ReceiverViewController {
+@@ -2479,6 +2899,17 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -1776,7 +1829,7 @@ index e20cdee..b93b404 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +2999,25 @@ extension ReceiverViewController {
+@@ -2580,6 +3011,25 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -1802,7 +1855,7 @@ index e20cdee..b93b404 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3021,6 +3459,17 @@ extension ReceiverViewController {
+@@ -3021,6 +3471,17 @@ extension ReceiverViewController {
                  SettingsSection("电池", [
                      .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                  ]),
@@ -1820,7 +1873,7 @@ index e20cdee..b93b404 100644
                  SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
                      .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                      .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
-@@ -3047,9 +3496,19 @@ extension ReceiverViewController {
+@@ -3047,9 +3508,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -1843,7 +1896,7 @@ index e20cdee..b93b404 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +4010,17 @@ extension ReceiverViewController {
+@@ -3551,6 +4022,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -1861,7 +1914,7 @@ index e20cdee..b93b404 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3886,8 +4356,8 @@ extension ReceiverViewController {
+@@ -3886,8 +4368,8 @@ extension ReceiverViewController {
      }
  
      private func experimentSections() -> [SettingsSection] {
@@ -1872,7 +1925,7 @@ index e20cdee..b93b404 100644
          ])
          var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
-@@ -3922,8 +4392,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4404,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -1907,7 +1960,7 @@ index e20cdee..b93b404 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4623,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4635,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
@@ -3726,10 +3779,10 @@ index 0000000..5dbbf22
 +}
 diff --git a/App/WiFiAutoStartService.swift b/App/WiFiAutoStartService.swift
 new file mode 100644
-index 0000000..ed70b85
+index 0000000..abcaf3d
 --- /dev/null
 +++ b/App/WiFiAutoStartService.swift
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,232 @@
 +import Foundation
 +import NetworkExtension
 +
@@ -3756,6 +3809,8 @@ index 0000000..ed70b85
 +    var onLog: ((String) -> Void)?
 +    /// 离开匹配的 Wi-Fi 时回调（主线程）。参数是现在连着的 Wi-Fi；读不到时为 nil。
 +    var onLeave: ((String?) -> Void)?
++    /// v33 修订r：当前是否真的在投屏。没有投屏时"离开"只是状态复位，不应该记日志、也不该回调。
++    var isSessionActive: (() -> Bool)?
 +
 +    private(set) var currentSSID: String?
 +    private(set) var lastError: String?
@@ -3948,6 +4003,7 @@ index 0000000..ed70b85
 +        firedSSID = nil
 +        suppressedSSID = nil
 +        guard stopOnLeave else { return }
++        if let isSessionActive, !isSessionActive() { return }
 +        onLog?(CWL("Wi-Fi 自动停止：{1}，停止投屏", [reason]))
 +        onLeave?(nowOn)
 +    }
@@ -4065,10 +4121,10 @@ index 10b7457..935fb72 100644
 +    }
 +}
 diff --git a/TDSCarKit.xcodeproj/project.pbxproj b/TDSCarKit.xcodeproj/project.pbxproj
-index e8b9ce5..c1a49b2 100644
+index e8b9ce5..722ad89 100644
 --- a/TDSCarKit.xcodeproj/project.pbxproj
 +++ b/TDSCarKit.xcodeproj/project.pbxproj
-@@ -1,333 +1,877 @@
+@@ -1,333 +1,881 @@
  // !$*UTF8*$!
 -{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
 -5AE3FD3B152F054D10D2D79D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ANTBMSClient.swift"; sourceTree = "<group>"; };
@@ -4538,6 +4594,7 @@ index e8b9ce5..c1a49b2 100644
 +		CA610B987E15A19399379396 /* App/MotorcycleProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 364FE2A30DCCDEAF6DAE1687 /* App/MotorcycleProfile.swift */; };
 +		AA11BB22CC33DD44EE55FF67 /* App/KeyProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11BB22CC33DD44EE55FF66 /* App/KeyProbe.swift */; };
 +		BB00CC11DD22EE33FF440011 /* App/WiFiAutoStartService.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00CC11DD22EE33FF440010 /* App/WiFiAutoStartService.swift */; };
++		BB00CC11DD22EE33FF440021 /* App/RunHealthMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00CC11DD22EE33FF440020 /* App/RunHealthMonitor.swift */; };
 +		CCD50B59430F3ED40C0C53B1 /* App/ZxMotoSocketError.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED168F9C2FC66F4BD2ED9CB5 /* App/ZxMotoSocketError.swift */; };
 +		CD4250E1A7179BD83AB266F0 /* App/NinebotVehicleConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC19CAD520E08B9025FBBEF /* App/NinebotVehicleConnection.swift */; };
 +		CF4760C211203FF788F9CDBE /* App/ANTBMS-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 13A9B1D07347DFB43BF7AF76 /* App/ANTBMS-LICENSE.txt */; };
@@ -4615,6 +4672,7 @@ index e8b9ce5..c1a49b2 100644
 +		364FE2A30DCCDEAF6DAE1687 /* App/MotorcycleProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/MotorcycleProfile.swift; sourceTree = "<group>"; };
 +		AA11BB22CC33DD44EE55FF66 /* App/KeyProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/KeyProbe.swift; sourceTree = "<group>"; };
 +		BB00CC11DD22EE33FF440010 /* App/WiFiAutoStartService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/WiFiAutoStartService.swift; sourceTree = "<group>"; };
++		BB00CC11DD22EE33FF440020 /* App/RunHealthMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/RunHealthMonitor.swift; sourceTree = "<group>"; };
 +		3685E330EC5277A9DD5661C6 /* App/Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App/Assets.xcassets; sourceTree = "<group>"; };
 +		38A007151ABE87CC01A5B6E9 /* TDSCarKit.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = TDSCarKit.app; sourceTree = BUILT_PRODUCTS_DIR; };
 +		38D49F0CC1029D4F9F7F4714 /* App/AccessoryIdentityStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AccessoryIdentityStore.swift; sourceTree = "<group>"; };
@@ -4794,6 +4852,7 @@ index e8b9ce5..c1a49b2 100644
 +				364FE2A30DCCDEAF6DAE1687 /* App/MotorcycleProfile.swift */,
 +				AA11BB22CC33DD44EE55FF66 /* App/KeyProbe.swift */,
 +				BB00CC11DD22EE33FF440010 /* App/WiFiAutoStartService.swift */,
++				BB00CC11DD22EE33FF440020 /* App/RunHealthMonitor.swift */,
 +				20D1B2651E00E520C5660692 /* App/NativeReceiver.swift */,
 +				6AF3F2E542AC14DF20A41F8A /* App/NinebotH264Encoder.swift */,
 +				C53F2C997F39A9F76F0FDF26 /* App/NinebotKCPVideo.swift */,
@@ -5004,6 +5063,7 @@ index e8b9ce5..c1a49b2 100644
 +			files = (
 +				AA11BB22CC33DD44EE55FF67 /* App/KeyProbe.swift in Sources */,
 +				BB00CC11DD22EE33FF440011 /* App/WiFiAutoStartService.swift in Sources */,
++				BB00CC11DD22EE33FF440021 /* App/RunHealthMonitor.swift in Sources */,
 +				958FF5BA17BA9021F5076BFC /* App/ANTBMSClient.swift in Sources */,
 +				265C2C116740E45DFC9D9495 /* App/ANTBMSController.swift in Sources */,
 +				EC5EA7011BEF58B18D6A1BA1 /* App/AccessoryIdentityStore.swift in Sources */,
