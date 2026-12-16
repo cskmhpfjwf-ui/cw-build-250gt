@@ -32,6 +32,158 @@ index e228e31..7e01632 100644
 +        RunHealthMonitor.finishRun(reason: "sceneDidDisconnect")
 +    }
  }
+diff --git a/App/BackgroundKeepAlive.swift b/App/BackgroundKeepAlive.swift
+index 90153aa..02747d2 100644
+--- a/App/BackgroundKeepAlive.swift
++++ b/App/BackgroundKeepAlive.swift
+@@ -1,4 +1,5 @@
+ import AVFoundation
++import UIKit
+ 
+ /// Keeps CarWithin running after the user leaves the app or locks the phone.
+ ///
+@@ -23,6 +24,10 @@ final class BackgroundKeepAlive {
+     private var player: AVAudioPlayer?
+     private var observers: [NSObjectProtocol] = []
+     private var watchdog: Timer?
++    /// v33 修订s：静音播放之外再压一层 UIApplication 后台任务，每 20 秒续期一次。
++    /// 两层都活着才敢说「后台不会挂起」，所以把两层状态都打进日志。
++    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
++    private var taskRenewal: Timer?
+     private var restarts = 0
+     private(set) var isRunning = false
+     var onLog: ((String) -> Void)?
+@@ -67,7 +72,8 @@ final class BackgroundKeepAlive {
+         }
+         RunLoop.main.add(timer, forMode: .common)
+         watchdog = timer
+-        onLog?(CWL("后台保持已开启"))
++        beginBackgroundTaskHold()
++        onLog?(CWL("后台保持已开启（{1}）", [survivalSummary]))
+         return true
+     }
+ 
+@@ -76,6 +82,7 @@ final class BackgroundKeepAlive {
+         isRunning = false
+         Self.setHolding(false)
+         watchdog?.invalidate(); watchdog = nil
++        endBackgroundTaskHold()
+         observers.forEach(NotificationCenter.default.removeObserver)
+         observers = []
+         player?.stop()
+@@ -84,6 +91,37 @@ final class BackgroundKeepAlive {
+         onLog?(CWL("后台保持已关闭"))
+     }
+ 
++    /// 给日志用的一句话：现在靠什么在后台活着。
++    var survivalSummary: String {
++        let audio = player?.isPlaying == true ? "在播" : "未播"
++        let task = backgroundTask == .invalid ? "无" : "有"
++        return CWL("静音音频={1}，后台任务={2}", [audio, task])
++    }
++
++    private func beginBackgroundTaskHold() {
++        endBackgroundTaskHold()
++        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "CarWithin.KeepAlive") { [weak self] in
++            // 到期前必须自己结束，否则系统直接杀进程；结束完立刻再申请一个，连成串。
++            guard let self, self.isRunning else { return }
++            self.endBackgroundTaskHold()
++            self.beginBackgroundTaskHold()
++        }
++        let timer = Timer(timeInterval: 20, repeats: true) { [weak self] _ in
++            guard let self, self.isRunning else { return }
++            self.endBackgroundTaskHold()
++            self.beginBackgroundTaskHold()
++        }
++        RunLoop.main.add(timer, forMode: .common)
++        taskRenewal = timer
++    }
++
++    private func endBackgroundTaskHold() {
++        taskRenewal?.invalidate(); taskRenewal = nil
++        guard backgroundTask != .invalid else { return }
++        UIApplication.shared.endBackgroundTask(backgroundTask)
++        backgroundTask = .invalid
++    }
++
+     private func revive(reason: String) {
+         guard isRunning else { return }
+         restarts += 1
+diff --git a/App/CarPlayPictureInPicture.swift b/App/CarPlayPictureInPicture.swift
+index c3b1443..c02a83d 100644
+--- a/App/CarPlayPictureInPicture.swift
++++ b/App/CarPlayPictureInPicture.swift
+@@ -21,6 +21,10 @@ final class CarPlayPictureInPicture: NSObject {
+     /// rebuilt on the next start; reusing a controller after the sample-buffer layer was flushed,
+     /// re-parented or left inactive is what makes a second PiP start silently fail.
+     private var needsRebuild = false
++    /// v33 修订s：启动失败后按 0.5/1/2/4 秒退避重试，而不是等下一次前后台切换。
++    private static let retryDelays: [TimeInterval] = [0.5, 1, 2, 4]
++    private var retryIndex = 0
++    private var retryWork: DispatchWorkItem?
+     private(set) var isStarting = false
+     var isActive: Bool { controller?.isPictureInPictureActive == true }
+     var canKeepSessionInBackground: Bool { isStarting || isActive || awaitingSystemStart }
+@@ -190,11 +194,33 @@ final class CarPlayPictureInPicture: NSObject {
+             if wasStarting { self.needsRebuild = true }
+             self.onLog?(message)
+             self.onFailure?()
++            self.scheduleRetry(after: message)
+         }
+         startDeadline = work
+         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+     }
+ 
++    /// v33 修订s：画中画起不来就等于后台续命断了（本次实车日志两次进程被回收前都是「画中画没起来」）。
++    /// 只要 App 还在前台、还没被用户停掉，就按 0.5/1/2/4 秒退避重来，最多 4 次。
++    private func scheduleRetry(after reason: String) {
++        retryWork?.cancel(); retryWork = nil
++        guard !stopPending, acceptsStarts, !isActive, retryIndex < Self.retryDelays.count else { return }
++        guard UIApplication.shared.applicationState == .active else {
++            onLog?(CWL("画中画失败后已在后台，无法再启动（{1}），只能靠静音音频续命", [String(describing: reason)]))
++            return
++        }
++        let delay = Self.retryDelays[retryIndex]
++        retryIndex += 1
++        onLog?(CWL("画中画将重试：{1} 秒后第 {2} 次", [String(format: "%.1f", delay), String(describing: retryIndex)]))
++        let work = DispatchWorkItem { [weak self] in
++            guard let self, !self.stopPending, !self.isActive else { return }
++            self.needsRebuild = true
++            _ = self.start()
++        }
++        retryWork = work
++        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
++    }
++
+     private func cancelStartDeadline() {
+         startDeadline?.cancel()
+         startDeadline = nil
+@@ -217,6 +243,8 @@ final class CarPlayPictureInPicture: NSObject {
+         onLog?(CWL("停止画中画：活动={1}，启动中={2}，等待就绪={3}，等待系统={4}", [String(describing: isActive), String(describing: isStarting), String(describing: waitingForReadiness), String(describing: awaitingSystemStart)]))
+         acceptsStarts = false
+         autoWanted = false
++        retryIndex = 0
++        retryWork?.cancel(); retryWork = nil
+         // A start may be in flight even though isPictureInPictureActive is still false. Ask AVKit
+         // to stop it and wait for didStop/fallback instead of detaching the content source under it.
+         if stopPending {
+@@ -286,6 +314,8 @@ extension CarPlayPictureInPicture: AVPictureInPictureControllerDelegate {
+             pictureInPictureController.stopPictureInPicture()
+             return
+         }
++        retryIndex = 0
++        retryWork?.cancel(); retryWork = nil
+         onLog?(CWL("系统画中画已开启"))
+     }
+ 
+@@ -301,6 +331,7 @@ extension CarPlayPictureInPicture: AVPictureInPictureControllerDelegate {
+         guard acceptsStarts else { return }
+         onLog?(CWL("系统画中画启动失败：{1}", [String(describing: error.localizedDescription)]))
+         onFailure?()
++        scheduleRetry(after: CWL("启动失败"))
+     }
+ 
+     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
 index c8fcf80..4842e4a 100644
 --- a/App/CfmotoOutput.swift
@@ -628,6 +780,85 @@ index c8fcf80..4842e4a 100644
              lastCodecFailure = now
          }
  
+diff --git a/App/H264Surface.swift b/App/H264Surface.swift
+index 537021d..932c588 100644
+--- a/App/H264Surface.swift
++++ b/App/H264Surface.swift
+@@ -26,6 +26,11 @@ final class H264Surface: UIView {
+     private var requesting = false
+     private var hasEnqueuedFrame = false
+     private var awaitingKeyframe = false
++    /// v33 修订s：等关键帧的看门狗。实车日志里出现过「系统要求恢复视频解码」之后 5 分钟
++    /// 一次「已请求关键帧」都没有，本机画面只能等用户切回前台才恢复。
++    private var keyframeTicks = 0
++    private var keyframeRebuilds = 0
++    private var keyframeWatchdog: DispatchWorkItem?
+     private var suspended = false
+     private var lastRecovery = -Double.infinity
+     private var checkingDisplaySince: TimeInterval?
+@@ -76,7 +81,44 @@ final class H264Surface: UIView {
+         lastRecovery = ProcessInfo.processInfo.systemUptime
+         if !awaitingKeyframe { onLog?(CWL("视频渲染器将在下一个关键帧恢复：{1}", [String(describing: reason)])) }
+         awaitingKeyframe = true
++        keyframeTicks = 0
+         onKeyframeNeeded?(reason)
++        armKeyframeWatchdog()
++    }
++
++    /// 每 2 秒回看一次：还没拿到关键帧就再要一次，连续 3 次没结果就把解码层重建。
++    private func armKeyframeWatchdog() {
++        keyframeWatchdog?.cancel(); keyframeWatchdog = nil
++        guard awaitingKeyframe else { return }
++        let work = DispatchWorkItem { [weak self] in
++            guard let self, self.awaitingKeyframe, !self.suspended else { return }
++            self.keyframeTicks += 1
++            if self.keyframeTicks <= 3 {
++                self.onLog?(CWL("等待关键帧 {1} 秒仍未到，再申请一次", [String(describing: self.keyframeTicks * 2)]))
++                self.onKeyframeNeeded?(CWL("等待关键帧超时第 {1} 次", [String(describing: self.keyframeTicks)]))
++                self.armKeyframeWatchdog()
++            } else if self.keyframeRebuilds < 3 {
++                self.keyframeRebuilds += 1
++                self.onLog?(CWL("【关键帧卡住】重建本机解码层（第 {1} 次）", [String(describing: self.keyframeRebuilds)]))
++                self.rebuildDecoder()
++            } else {
++                self.onLog?(CWL("【关键帧卡住】重建 {1} 次仍无关键帧，等仪表重连", [String(describing: self.keyframeRebuilds)]))
++            }
++        }
++        keyframeWatchdog = work
++        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
++    }
++
++    private func rebuildDecoder() {
++        keyframeTicks = 0
++        guard format != nil else { return }
++        display.flushAndRemoveImage()
++        hasEnqueuedFrame = false
++        checkingDisplaySince = nil
++        awaitingKeyframe = true
++        lastRecovery = ProcessInfo.processInfo.systemUptime
++        onKeyframeNeeded?(CWL("解码层已重建"))
++        armKeyframeWatchdog()
+     }
+ 
+     required init?(coder: NSCoder) { fatalError(CWL("不支持从 Storyboard 创建 H264Surface")) }
+@@ -107,6 +149,8 @@ final class H264Surface: UIView {
+         releaseAllTouches()
+         display.stopRequestingMediaData(); requesting = false
+         pending.removeAll(); pendingBytes = 0; awaitingKeyframe = false
++        keyframeWatchdog?.cancel(); keyframeWatchdog = nil
++        keyframeTicks = 0; keyframeRebuilds = 0
+         display.flushAndRemoveImage(); format = nil; parameters = nil; hasEnqueuedFrame = false
+     }
+ 
+@@ -179,6 +223,8 @@ final class H264Surface: UIView {
+         if awaitingKeyframe {
+             guard keyframe else { return }
+             awaitingKeyframe = false
++            keyframeTicks = 0
++            keyframeWatchdog?.cancel(); keyframeWatchdog = nil
+         }
+         let bytes = try AnnexB.lengthPrefixed(picture)
+         var block: CMBlockBuffer?
 diff --git a/App/Info.plist b/App/Info.plist
 index b4de34d..8a2a3d5 100644
 --- a/App/Info.plist
@@ -976,10 +1207,18 @@ index 8629be4..08ff928 100644
              // 实车：800×480，wantFps=0，按 24 FPS 编；bitRate 请求 4 194 304。
              return .init(width: 800, height: 480, fps: 24, bitrate: 4_194_304,
 diff --git a/App/NativeReceiver.swift b/App/NativeReceiver.swift
-index 84bdea4..d3d51d7 100644
+index 84bdea4..4718b71 100644
 --- a/App/NativeReceiver.swift
 +++ b/App/NativeReceiver.swift
-@@ -62,6 +62,12 @@ final class NativeReceiver {
+@@ -48,6 +48,7 @@ final class NativeReceiver {
+     private var keyframeWantedSince: DispatchTime?
+     private var keyframeLastSent: DispatchTime?
+     private var keyframeAttempts = 0
++    private var keyframeChannelMissingLogged = false
+     private var keyframeReason = ""
+     private var touchSlots = TouchSlots(count: CarPlayInfo.touchContacts)
+     private var displaySize: (width: Int, height: Int)?
+@@ -62,6 +63,12 @@ final class NativeReceiver {
      private let ninebot = NinebotOutput()
      var onNinebotState: ((String) -> Void)?
      var onMotorcycleState: ((String) -> Void)?
@@ -992,7 +1231,7 @@ index 84bdea4..d3d51d7 100644
      private let motorcycle = MotorcycleOutput(name: "motorcycle")
      private let motorcyclePXC = CfmotoOutput(name: "motorcycle-pxc")
      private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
-@@ -180,7 +186,15 @@ final class NativeReceiver {
+@@ -180,7 +187,15 @@ final class NativeReceiver {
                          }
                      } : nil
                      self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
@@ -1009,7 +1248,7 @@ index 84bdea4..d3d51d7 100644
                  } else {
                      let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                      self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
-@@ -377,6 +391,16 @@ final class NativeReceiver {
+@@ -377,20 +392,52 @@ final class NativeReceiver {
      func requestKeyFrame(reason: String) {
          queue.async { [weak self] in self?.requestKeyFrameOnQueue(reason: reason) }
      }
@@ -1025,7 +1264,62 @@ index 84bdea4..d3d51d7 100644
 +    }
      private func requestKeyFrameOnQueue(reason: String) {
          let now = DispatchTime.now()
-         if keyframeWantedSince == nil { keyframeWantedSince = now; keyframeAttempts = 0; keyframeReason = reason }
+-        if keyframeWantedSince == nil { keyframeWantedSince = now; keyframeAttempts = 0; keyframeReason = reason }
++        if let since = keyframeWantedSince {
++            // v33 修订s：挂着的请求如果 3 秒还没被满足，就当它卡住了——重置重试计数再来一轮。
++            // 实车日志里出现过「视频渲染器将在下一个关键帧恢复」之后 5 分钟一条请求都没有，
++            // 就是这里的状态一直没被清掉。
++            if now.uptimeNanoseconds - since.uptimeNanoseconds > 3_000_000_000 {
++                log(CWL("关键帧请求已卡住 3 秒以上，重置重试计数后重新申请（{1}）", [String(describing: reason)]))
++                keyframeWantedSince = now; keyframeAttempts = 0
++                keyframeReason = reason; keyframeLastSent = nil
++            }
++        } else {
++            keyframeWantedSince = now; keyframeAttempts = 0; keyframeReason = reason
++        }
+         // 250 ms throttle: several viewers recovering together share one request.
+         if let last = keyframeLastSent, now.uptimeNanoseconds - last.uptimeNanoseconds < 250_000_000 { return }
+         sendKeyFrameRequest()
+     }
+     private func sendKeyFrameRequest() {
+         guard keyframeWantedSince != nil else { return }
+-        guard let media = sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media else { return }
++        guard let media = sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media else {
++            // 没有可用的事件通道时以前是静默 return，请求状态就永远挂在那里再也发不出去。
++            if !keyframeChannelMissingLogged {
++                keyframeChannelMissingLogged = true
++                log(CWL("要关键帧时还没有可用的 CarPlay 事件通道，1 秒后重试"))
++            }
++            retryKeyFrameSoon()
++            return
++        }
++        keyframeChannelMissingLogged = false
+         keyframeAttempts += 1
+         keyframeLastSent = .now()
+-        guard media.requestKeyFrame() else { return }
+-        if keyframeAttempts == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeReason)])) }
++        guard media.requestKeyFrame() else { retryKeyFrameSoon(); return }
++        if keyframeAttempts <= 2 || keyframeAttempts == 4 {
++            log(CWL("已请求关键帧（{1}，第 {2} 次）", [String(describing: keyframeReason), String(describing: keyframeAttempts)]))
++        }
+         guard keyframeAttempts < 8 else {
+             log(CWL("iPhone 未响应关键帧请求（已重试 {1} 次），等待自然关键帧", [String(describing: keyframeAttempts)]))
+             keyframeWantedSince = nil; return
+@@ -401,6 +448,14 @@ final class NativeReceiver {
+             self.sendKeyFrameRequest()
+         }
+     }
++    /// 通道暂时不可用/发不出去时的补试：只等通道，不消耗 8 次重试额度。
++    private func retryKeyFrameSoon() {
++        let run = generation
++        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
++            guard let self, self.generation == run, self.keyframeWantedSince != nil else { return }
++            self.sendKeyFrameRequest()
++        }
++    }
+     private func keyframeArrived() {
+         guard let since = keyframeWantedSince else { return }
+         keyframeWantedSince = nil
 diff --git a/App/NinebotH264Encoder.swift b/App/NinebotH264Encoder.swift
 index 9d03ac3..8f34c01 100644
 --- a/App/NinebotH264Encoder.swift
@@ -1116,7 +1410,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..83b5d21 100644
+index e20cdee..ebfef46 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1264,7 +1558,7 @@ index e20cdee..83b5d21 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "k-r-49"
++    static let buildStamp = "k-s-49"
 +    private let wifiAutoStopSwitch = UISwitch()
 +    /// 等待网络期间已提示过的 SSID，避免每 4 秒刷一行日志。
 +    private var deferredAutoStartSSID: String?
@@ -1383,7 +1677,7 @@ index e20cdee..83b5d21 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin v33 修订r · 异常退出取证 / 自动启停去空报 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin v33 修订s · 后台续命加固 / 关键帧不再卡死 / 自动启停去空报 · 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -1744,7 +2038,7 @@ index e20cdee..83b5d21 100644
      @objc private func willResignActive() {
          guard running else { return }
          // Normally already running; retry if foreground activation failed.
-@@ -2205,10 +2600,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2205,10 +2600,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              log("极核仪表继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
              return
          }
@@ -1755,12 +2049,13 @@ index e20cdee..83b5d21 100644
 +        if !pictureInPicture.start() { pictureInPicture.awaitAutomaticStart() }
      }
      @objc private func becameActive() {
++        RunHealthMonitor.recordLifecycle("回到前台")
          refreshNetworkAddresses()
 +        if wifiAutoStart.isConfigured { wifiAutoStart.start() }
          DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
              self?.checkForUpdates(manual: false)
          }
-@@ -2340,6 +2739,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2340,6 +2740,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      }
      @objc private func foregrounded() {
          ensureInstrumentAutoStartTimer()
@@ -1768,7 +2063,7 @@ index e20cdee..83b5d21 100644
          refreshNetworkAddresses()
          guard running else {
              if !waitingForNetwork { modeChanged() }
-@@ -2351,6 +2751,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2351,19 +2752,36 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      @objc private func backgrounded() {
          instrumentAutoStartGeneration = UUID()
          instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
@@ -1776,7 +2071,37 @@ index e20cdee..83b5d21 100644
          updateCheckTask?.cancel()
          receiverBrowser.stop()
          guard running else { return }
-@@ -2391,7 +2792,7 @@ extension ReceiverViewController {
+         // willResignActive may have failed to start it (e.g. the session was busy); try once more
+         // before deciding the session cannot survive in the background.
+         if keepAliveSwitch.isOn, !keepAlive.isRunning, keepAlive.start() { log(CWL("后台保持在进入后台时重试成功")) }
++        RunHealthMonitor.recordLifecycle("进入后台")
+         if canRunInBackground {
+-            log(keepAlive.isRunning ? CWL("App 已进入后台，CarPlay 继续运行") : CWL("App 已进入后台，由画中画保持运行"))
++            log(CWL("App 已进入后台，CarPlay 继续运行（画中画={1}，{2}）", [pictureInPicture.isActive ? "活动" : (pictureInPicture.canKeepSessionInBackground ? "启动中" : "未活动"), keepAlive.survivalSummary]))
++            verifyBackgroundSurvival()
+         } else {
+             log(CWL("App 已进入后台且没有画中画或后台保持，iOS 会挂起 App，已停止 CarPlay"))
+             stop()
+         }
+     }
++    /// v33 修订s：进后台 8 秒回看一次。画中画没起来、静音音频也没在播，就明确记一笔降级，
++    /// 下次日志里一眼能看出「这次是靠什么活着 / 根本没活下来」。
++    private func verifyBackgroundSurvival() {
++        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
++            guard let self, self.running, UIApplication.shared.applicationState != .active else { return }
++            let pip = self.pictureInPicture.isActive || self.pictureInPicture.canKeepSessionInBackground
++            if pip || self.keepAlive.isRunning {
++                self.log(CWL("【后台保活】画中画={1}，{2}", [pip ? "活动" : "未活动", self.keepAlive.survivalSummary]))
++            } else {
++                self.log(CWL("【后台保活降级】画中画未活动，静音音频也未运行：iOS 随时会挂起 App"))
++            }
++        }
++    }
++
+     @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
+     private func log(_ message: String) {
+         let timestamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+@@ -2391,7 +2809,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -1785,7 +2110,7 @@ index e20cdee..83b5d21 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2449,6 +2850,25 @@ extension ReceiverViewController {
+@@ -2449,6 +2867,25 @@ extension ReceiverViewController {
          pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
          keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
          keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
@@ -1811,7 +2136,7 @@ index e20cdee..83b5d21 100644
          let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
          let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
          let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
-@@ -2479,6 +2899,17 @@ extension ReceiverViewController {
+@@ -2479,6 +2916,17 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -1829,7 +2154,7 @@ index e20cdee..83b5d21 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +3011,25 @@ extension ReceiverViewController {
+@@ -2580,6 +3028,25 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -1855,7 +2180,7 @@ index e20cdee..83b5d21 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3021,6 +3471,17 @@ extension ReceiverViewController {
+@@ -3021,6 +3488,17 @@ extension ReceiverViewController {
                  SettingsSection("电池", [
                      .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                  ]),
@@ -1873,7 +2198,7 @@ index e20cdee..83b5d21 100644
                  SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
                      .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                      .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
-@@ -3047,9 +3508,19 @@ extension ReceiverViewController {
+@@ -3047,9 +3525,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -1896,7 +2221,7 @@ index e20cdee..83b5d21 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +4022,17 @@ extension ReceiverViewController {
+@@ -3551,6 +4039,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -1914,7 +2239,7 @@ index e20cdee..83b5d21 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3886,8 +4368,8 @@ extension ReceiverViewController {
+@@ -3886,8 +4385,8 @@ extension ReceiverViewController {
      }
  
      private func experimentSections() -> [SettingsSection] {
@@ -1925,7 +2250,7 @@ index e20cdee..83b5d21 100644
          ])
          var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
-@@ -3922,8 +4404,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4421,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -1960,7 +2285,7 @@ index e20cdee..83b5d21 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4635,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4652,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
@@ -2084,10 +2409,10 @@ index e20cdee..83b5d21 100644
 +}
 diff --git a/App/RunHealthMonitor.swift b/App/RunHealthMonitor.swift
 new file mode 100644
-index 0000000..227a1f7
+index 0000000..7896b3a
 --- /dev/null
 +++ b/App/RunHealthMonitor.swift
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,130 @@
 +import Foundation
 +import UIKit
 +
@@ -2171,7 +2496,7 @@ index 0000000..227a1f7
 +    private static func startHeartbeat() {
 +        heartbeatTimer?.cancel()
 +        let timer = DispatchSource.makeTimerSource(queue: queue)
-+        timer.schedule(deadline: .now() + 10, repeating: 10)
++        timer.schedule(deadline: .now() + 5, repeating: 5)
 +        timer.setEventHandler {
 +            let now = Self.stamp()
 +            do { try now.write(to: heartbeatURL, atomically: true, encoding: .utf8) } catch { }
@@ -2192,6 +2517,11 @@ index 0000000..227a1f7
 +                reason: exception.reason ?? "-",
 +                stack: Thread.callStackSymbols.prefix(14).joined(separator: "\n"))
 +        }
++    }
++
++    /// 前后台切换留痕：进程被系统回收时，日志能直接看出死前最后一次切换。
++    static func recordLifecycle(_ event: String) {
++        LocalDiagnosticLog.append("【运行取证】\(event)（\(stamp())）")
 +    }
 +
 +    /// 崩溃落盘：滚动日志一条 + Runtime/last-crash.txt 一份。
