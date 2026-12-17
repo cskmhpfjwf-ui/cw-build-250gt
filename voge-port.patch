@@ -195,7 +195,7 @@ index c3b1443..e4b26fc 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..25ddf40 100644
+index c8fcf80..4eb4a85 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -283,16 +283,19 @@ index c8fcf80..25ddf40 100644
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -100,7 +141,7 @@ final class CfmotoOutput {
+@@ -100,7 +141,10 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
 -        private var connection: PxcConnection?
++        /// v33 修订x：无极这条链路上编码码率的天花板（实测吞吐约 2.1–2.2 Mbit/s）。
++        /// 0 表示不做自适应（非无极车型保持原行为）。
++        private var adaptiveCeiling = 0
 +        private var connection: (any InstrumentVideoSession)?
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -108,39 +149,118 @@ final class CfmotoOutput {
+@@ -108,39 +152,118 @@ final class CfmotoOutput {
          private var parameters = VideoParameterSets(codec: .h264)
          private var waitingForIDR = true
          private var latest: CVPixelBuffer?
@@ -416,7 +419,7 @@ index c8fcf80..25ddf40 100644
                      if profile.pxcVariant == .ns150la, let since = disconnectedSince {
                          if reconnectExpired(since: since) { break }
                          guard let current = PxcConnection.ns150laRetryAddress(
-@@ -151,35 +271,107 @@ final class CfmotoOutput {
+@@ -151,35 +274,126 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -496,10 +499,17 @@ index c8fcf80..25ddf40 100644
                              lastKeyframe = -.infinity
                          }
 -                        onLog("\(profile.label)协商尺寸 \(size.width)×\(size.height)@\(size.fps)，编码 \(effectiveFps) FPS / \(String(format: "%.1f", Double(effectiveBitrate) / 1_000_000)) Mbit/s")
++                        // v33 修订x：无极把仪表要的 4.2 Mbit/s 和这条 Wi-Fi 的实测吞吐对齐。
++                        // 实测天花板 2.1–2.2 Mbit/s，按它当上限，多出来的带宽不硬顶（硬顶就是大帧排队、帧率掉到 21）。
++                        adaptiveCeiling = profile.voge ? min(effectiveBitrate, 2_200_000) : 0
 +                        onLog("\(profile.label)协商尺寸 \(size.width)×\(size.height)@\(size.fps)，编码 \(effectiveFps) FPS / \(String(format: "%.1f", Double(effectiveBitrate) / 1_000_000)) Mbit/s\(vogeCapNote)")
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
++                        // v33 修订x：码率自适应的 5 秒统计窗
++                        var adaptiveFrames = 0
++                        var adaptiveBytes = 0
++                        var adaptiveWindowStart = ProcessInfo.processInfo.systemUptime
                          let respondsToEveryPull = profile.pxcVariant == .ns150la
 +                        // v33 修订w：无极走「仪表一要就给」的即时应答，不再先睡到 30 FPS 的节拍上。
 +                        // 原来每轮先算 remaining 再 sleep，那 33 ms 会被算进每一帧的往返里：
@@ -523,6 +533,18 @@ index c8fcf80..25ddf40 100644
 +                                    try conn.sendH264(quick.data, keyframe: quick.isKeyframe)
 +                                    retryAttempt = 0; disconnectedSince = nil; first = false
 +                                    report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
++                                    adaptiveFrames += 1
++                                    adaptiveBytes += quick.data.count
++                                    let stamp = ProcessInfo.processInfo.systemUptime
++                                    let window = stamp - adaptiveWindowStart
++                                    if window >= 5 {
++                                        let windowFps = Double(adaptiveFrames) / window
++                                        let windowMbps = Double(adaptiveBytes) * 8 / window / 1_000_000
++                                        adaptBitrate(windowFps: windowFps, windowMbps: windowMbps)
++                                        adaptiveFrames = 0
++                                        adaptiveBytes = 0
++                                        adaptiveWindowStart = stamp
++                                    }
 +                                } else {
 +                                    Thread.sleep(forTimeInterval: 0.01)
 +                                }
@@ -531,7 +553,7 @@ index c8fcf80..25ddf40 100644
                              let ready = queue.sync { latest != nil }
                              let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                              if !ready || remaining > 0 {
-@@ -220,7 +412,7 @@ final class CfmotoOutput {
+@@ -220,7 +434,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -540,7 +562,7 @@ index c8fcf80..25ddf40 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -228,10 +420,54 @@ final class CfmotoOutput {
+@@ -228,10 +442,54 @@ final class CfmotoOutput {
                              if disconnectedSince == nil { disconnectedSince = now }
                              clearConnection(conn)
                              conn.close()
@@ -598,7 +620,7 @@ index c8fcf80..25ddf40 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -247,6 +483,32 @@ final class CfmotoOutput {
+@@ -247,6 +505,32 @@ final class CfmotoOutput {
  
          private var active: Bool { lock.withLock { !cancelled } }
  
@@ -631,7 +653,7 @@ index c8fcf80..25ddf40 100644
          private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
              guard now - since >= 180 else { return false }
              onLog("\(profile.label)连续 3 分钟无法连接仪表，已自动停止以节省后台资源")
-@@ -255,8 +517,8 @@ final class CfmotoOutput {
+@@ -255,8 +539,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -642,7 +664,7 @@ index c8fcf80..25ddf40 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +528,14 @@ final class CfmotoOutput {
+@@ -266,14 +550,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -659,7 +681,7 @@ index c8fcf80..25ddf40 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +553,7 @@ final class CfmotoOutput {
+@@ -291,7 +575,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -668,10 +690,35 @@ index c8fcf80..25ddf40 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +562,37 @@ final class CfmotoOutput {
+@@ -300,6 +584,62 @@ final class CfmotoOutput {
              current?.close()
          }
  
++        /// v33 修订x：按实测帧率做码率自适应（AIMD）。
++        /// 修订w 实车：27.7 fps 均值，但 94 个 5 秒窗口里 42 个 ≥29 fps、32 个 <25 fps，
++        /// 锯齿的来源是「帧大 → 管道满（2.1–2.2 Mbit/s）→ 帧排队」。
++        /// 所以窗口帧率掉下 25 就降 15%（最低 1.4 Mbit/s），稳在 28 以上且没顶上限就升 10%，
++        /// 不重建会话——重建会黑一帧还要等新 IDR。
++        private func adaptBitrate(windowFps: Double, windowMbps: Double) {
++            guard adaptiveCeiling > 0 else { return }
++            let floor = 1_400_000
++            var next = effectiveBitrate
++            if windowFps < 25 {
++                next = max(floor, effectiveBitrate * 85 / 100)
++            } else if windowFps >= 28 {
++                next = min(adaptiveCeiling, effectiveBitrate * 110 / 100)
++            }
++            guard next != effectiveBitrate else { return }
++            // 变动不到 8% 不动，免得每个窗口都抖一次
++            guard abs(next - effectiveBitrate) * 100 / max(1, effectiveBitrate) >= 8 else { return }
++            effectiveBitrate = next
++            encoder?.updateBitrate(next)
++            onLog("【码率自适应】\(profile.label)窗口 "
++                  + String(format: "%.1f fps / %.2f Mbit/s", windowFps, windowMbps)
++                  + " → 编码 " + String(format: "%.2f Mbit/s", Double(next) / 1_000_000)
++                  + String(format: "（上限 %.1f，下限 1.4）", Double(adaptiveCeiling) / 1_000_000))
++        }
++
 +        /// v17：仪表停拉帧时降一档码率。1.0.9 的做法是"先把画面救回来"，不在清晰度上硬顶。
 +        /// 每次降 25%，最低 1.2 Mbit/s，最多降 2 次；本会话不再升回，避免来回抖。
 +        private func downgradeBitrateForStability() {
@@ -706,7 +753,7 @@ index c8fcf80..25ddf40 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -317,6 +610,34 @@ final class CfmotoOutput {
+@@ -317,6 +657,34 @@ final class CfmotoOutput {
                  return (true, false)
              }
              if firstFrame { onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）") }
@@ -741,7 +788,7 @@ index c8fcf80..25ddf40 100644
              if needsKeyframe { requestKeyframe() }
              guard accepted else { return }
              queue.async { [self] in
-@@ -380,7 +701,8 @@ final class CfmotoOutput {
+@@ -380,7 +748,8 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -751,7 +798,7 @@ index c8fcf80..25ddf40 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +733,17 @@ final class CfmotoOutput {
+@@ -411,6 +780,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -769,7 +816,7 @@ index c8fcf80..25ddf40 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +762,43 @@ final class CfmotoOutput {
+@@ -429,20 +809,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -1405,7 +1452,7 @@ index 84bdea4..4718b71 100644
          guard let since = keyframeWantedSince else { return }
          keyframeWantedSince = nil
 diff --git a/App/NinebotH264Encoder.swift b/App/NinebotH264Encoder.swift
-index 9d03ac3..8f34c01 100644
+index 9d03ac3..ffb3d70 100644
 --- a/App/NinebotH264Encoder.swift
 +++ b/App/NinebotH264Encoder.swift
 @@ -108,6 +108,7 @@ final class H264Encoder {
@@ -1451,6 +1498,36 @@ index 9d03ac3..8f34c01 100644
              // 硬上限等于平均码率时，每秒一次的关键帧会把预算吃光，紧随其后的帧被丢弃，
              // 表现为每秒卡顿一下。留 1.5 倍余量吸收关键帧峰值。
              let byteLimit = max(1, bitrate * 3 / 2 / 8)
+@@ -209,6 +213,29 @@ final class H264Encoder {
+         callbackBox.handler = nil
+     }
+ 
++    /// v33 修订x：运行中调码率，不重建会话（重建会黑一帧、还要等一个新 IDR）。
++    /// 无极这条 Wi-Fi 实测吞吐只有 2.1–2.2 Mbit/s，编码目标必须跟着往下走，
++    /// 否则大帧把管道塞满，帧在队列里排队，帧率就从 30 掉到 21。
++    func updateBitrate(_ bitrate: Int) {
++        guard let session, bitrate > 0 else { return }
++        let averageStatus = VTSessionSetProperty(
++            session,
++            key: kVTCompressionPropertyKey_AverageBitRate,
++            value: bitrate as CFNumber
++        )
++        // DataRateLimits 要一起改，否则窗口内字节上限还是按旧码率算的那份。
++        let byteLimit = max(1, bitrate * 3 / 2 / 8)
++        _ = VTSessionSetProperty(
++            session,
++            key: kVTCompressionPropertyKey_DataRateLimits,
++            value: [byteLimit, 1] as CFArray
++        )
++        // 部分机型允许不了运行中改平均码率：记下来，行为退回固定码率，不影响出画。
++        if averageStatus != noErr { lastBitrateUpdateStatus = averageStatus }
++    }
++
++    private(set) var lastBitrateUpdateStatus: OSStatus?
++
+     private func set(_ key: CFString, value: CFTypeRef) throws {
+         guard let session else { throw H264EncoderError.invalidated }
+         let status = VTSessionSetProperty(session, key: key, value: value)
 diff --git a/App/PxcAutoStartProbe.swift b/App/PxcAutoStartProbe.swift
 index 450e44e..92bf05e 100644
 --- a/App/PxcAutoStartProbe.swift
@@ -1494,7 +1571,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..3f3e897 100644
+index e20cdee..abbf746 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1651,7 +1728,7 @@ index e20cdee..3f3e897 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "k-w-50"
++    static let buildStamp = "k-x-51"
 +    private let wifiAutoStopSwitch = UISwitch()
 +    /// 等待网络期间已提示过的 SSID，避免每 4 秒刷一行日志。
 +    private var deferredAutoStartSSID: String?
@@ -1770,7 +1847,7 @@ index e20cdee..3f3e897 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin v33 修订w · 仪表一要就给（去掉固定节拍）/ 首帧即预热画中画 / 后台预览静默 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin v33 修订x · 码率自适应贴链路 / 仪表一要就给 / 首帧即预热画中画 · 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
