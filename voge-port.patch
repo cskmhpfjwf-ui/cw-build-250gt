@@ -1463,7 +1463,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..ccf76f1 100644
+index e20cdee..a39b72d 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1611,7 +1611,7 @@ index e20cdee..ccf76f1 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "k-t-49"
++    static let buildStamp = "k-u-49"
 +    private let wifiAutoStopSwitch = UISwitch()
 +    /// 等待网络期间已提示过的 SSID，避免每 4 秒刷一行日志。
 +    private var deferredAutoStartSSID: String?
@@ -1730,7 +1730,7 @@ index e20cdee..ccf76f1 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin v33 修订t · 前台预热画中画 / 画面静止守卫 / 后台预览静默 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin v33 修订u · 画中画多点预热 / 定格守卫不误报 / 后台预览静默 · 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -2129,7 +2129,7 @@ index e20cdee..ccf76f1 100644
          refreshNetworkAddresses()
          guard running else {
              if !waitingForNetwork { modeChanged() }
-@@ -2351,19 +2754,53 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2351,19 +2754,65 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      @objc private func backgrounded() {
          instrumentAutoStartGeneration = UUID()
          instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
@@ -2156,13 +2156,25 @@ index e20cdee..ccf76f1 100644
 +    /// 唯一成功的一次是请求后还有 2 秒才真正退后台。画中画在活动状态时，iOS 才肯继续渲染
 +    /// CarPlay 画面——不然后台里帧还在发（26 fps）但码率掉到 0.16 Mbit/s，仪表上就是一张静止图。
 +    /// 只在本会话启动时预热一次：用户手动划掉后不再反复弹。
-+    private func warmUpPictureInPicture() {
-+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-+            guard let self, self.running, !self.pictureInPicture.isActive,
-+                  UIApplication.shared.applicationState == .active,
-+                  self.videoSurface.isReadyForPictureInPicture else { return }
-+            self.log(CWL("前台预热画中画（不等退后台再抢）"))
++    private func warmUpPictureInPicture(attempt: Int = 0) {
++        // 修订u：0.6/2/4/7 秒各给一次机会。实车 10:11:14 那次启动 1 秒就退后台了，
++        // 只等 3 秒根本来不及——那次画中画没起来，进程随后被系统回收。
++        let delays: [TimeInterval] = [0.6, 2, 4, 7]
++        guard attempt < delays.count else { return }
++        DispatchQueue.main.asyncAfter(deadline: .now() + delays[attempt]) { [weak self] in
++            guard let self, self.running, !self.pictureInPicture.isActive else { return }
++            guard UIApplication.shared.applicationState == .active else {
++                self.log(CWL("预热画中画跳过：已经退到后台（第 {1} 次机会）", [String(describing: attempt + 1)]))
++                return
++            }
++            guard self.videoSurface.isReadyForPictureInPicture else {
++                self.warmUpPictureInPicture(attempt: attempt + 1)
++                return
++            }
++            if self.pictureInPicture.canKeepSessionInBackground { return }
++            self.log(CWL("前台预热画中画（第 {1} 次机会）", [String(describing: attempt + 1)]))
 +            _ = self.pictureInPicture.start()
++            self.warmUpPictureInPicture(attempt: attempt + 1)
 +        }
 +    }
 +
@@ -2184,7 +2196,7 @@ index e20cdee..ccf76f1 100644
      @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
      private func log(_ message: String) {
          let timestamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
-@@ -2391,7 +2828,7 @@ extension ReceiverViewController {
+@@ -2391,7 +2840,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -2193,7 +2205,7 @@ index e20cdee..ccf76f1 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2449,6 +2886,25 @@ extension ReceiverViewController {
+@@ -2449,6 +2898,25 @@ extension ReceiverViewController {
          pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
          keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
          keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
@@ -2219,7 +2231,7 @@ index e20cdee..ccf76f1 100644
          let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
          let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
          let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
-@@ -2479,6 +2935,17 @@ extension ReceiverViewController {
+@@ -2479,6 +2947,17 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -2237,7 +2249,7 @@ index e20cdee..ccf76f1 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +3047,25 @@ extension ReceiverViewController {
+@@ -2580,6 +3059,25 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -2263,7 +2275,7 @@ index e20cdee..ccf76f1 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3021,6 +3507,17 @@ extension ReceiverViewController {
+@@ -3021,6 +3519,17 @@ extension ReceiverViewController {
                  SettingsSection("电池", [
                      .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                  ]),
@@ -2281,7 +2293,7 @@ index e20cdee..ccf76f1 100644
                  SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
                      .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                      .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
-@@ -3047,9 +3544,19 @@ extension ReceiverViewController {
+@@ -3047,9 +3556,19 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -2304,7 +2316,7 @@ index e20cdee..ccf76f1 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +4058,17 @@ extension ReceiverViewController {
+@@ -3551,6 +4070,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -2322,7 +2334,7 @@ index e20cdee..ccf76f1 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3886,8 +4404,8 @@ extension ReceiverViewController {
+@@ -3886,8 +4416,8 @@ extension ReceiverViewController {
      }
  
      private func experimentSections() -> [SettingsSection] {
@@ -2333,7 +2345,7 @@ index e20cdee..ccf76f1 100644
          ])
          var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
-@@ -3922,8 +4440,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4452,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -2368,7 +2380,7 @@ index e20cdee..ccf76f1 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4671,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4683,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
@@ -2668,10 +2680,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..f875fc2
+index 0000000..d8938c6
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1677 @@
+@@ -0,0 +1,1686 @@
 +import Foundation
 +
 +/// v33 修订p：仪表网段的公共存取（原来只藏在 CfmotoOutput.Session 里，private，别处拿不到）。
@@ -2882,6 +2894,9 @@ index 0000000..f875fc2
 +    /// v33 修订t：画面静止守卫的连续窗口计数。
 +    private var staticWindows = 0
 +    private var freezeCatches = 0
++    /// 修订u：本会话已经统计过多少个 5 秒窗口 / 上一个窗口的码率。
++    private var statsWindowsSeen = 0
++    private var previousWindowMbps: Double = 0
 +    /// 上一次 0x20020 里声明的画布尺寸，用于只在尺寸变化时打日志。
 +    private var announcedDisplaySize = PxcConnection.MediaSize(width: 0, height: 0, fps: 0)
 +    /// 5.4：0x20020 的定时下发只能启动一次。部分固件（2025-07 批 250GT）回完手机能力后
@@ -4274,7 +4289,13 @@ index 0000000..f875fc2
 +    /// 而断流/定格指标全是 0）。连续两个 5 秒窗口命中就重发画布参数 + 申请关键帧，
 +    /// 之后每 4 个窗口再补一次，并在日志里明确写出来。
 +    private func checkStaticPicture(bytes: Int, frames: Int, mbps: Double) {
++        defer { previousWindowMbps = mbps }
 +        guard frames >= 10 else { return }
++        statsWindowsSeen += 1
++        // 修订u：会话刚起的头三个窗口（约 15 秒）帧本来就小，别误报（实车 09:48:49 就误报过一次）。
++        guard statsWindowsSeen > 3 else { return }
++        // 只有「刚才还在动」才算定格：停车看表、界面静止时码率本来就低。
++        guard previousWindowMbps >= 0.4 else { staticWindows = 0; return }
 +        let avgFrame = bytes / max(frames, 1)
 +        if avgFrame < 2000 && mbps < 0.4 {
 +            staticWindows += 1
