@@ -195,7 +195,7 @@ index c3b1443..e4b26fc 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..4842e4a 100644
+index c8fcf80..25ddf40 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -416,7 +416,7 @@ index c8fcf80..4842e4a 100644
                      if profile.pxcVariant == .ns150la, let since = disconnectedSince {
                          if reconnectExpired(since: since) { break }
                          guard let current = PxcConnection.ns150laRetryAddress(
-@@ -151,28 +271,76 @@ final class CfmotoOutput {
+@@ -151,35 +271,107 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -500,7 +500,38 @@ index c8fcf80..4842e4a 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -220,7 +388,7 @@ final class CfmotoOutput {
+                         let respondsToEveryPull = profile.pxcVariant == .ns150la
++                        // v33 修订w：无极走「仪表一要就给」的即时应答，不再先睡到 30 FPS 的节拍上。
++                        // 原来每轮先算 remaining 再 sleep，那 33 ms 会被算进每一帧的往返里：
++                        // 实车稳定 21 fps（300 次拉帧/14.3 秒）、码率 1.7 Mbit/s，
++                        // 而仪表协商的是 30 FPS / 4.2 Mbit/s，缺口正好是这段固定节拍。
++                        let promptPollReply = profile.voge
+                         while active {
+                             try conn.checkHealth()
+                             if respondsToEveryPull { try conn.waitForH264Request() }
++                            if promptPollReply {
++                                // 没有新帧时不要消费这次拉帧请求（空回会让仪表 2 秒后重连）
++                                let ready = queue.sync { latest != nil }
++                                if !ready { Thread.sleep(forTimeInterval: 0.01); continue }
++                                try conn.waitForH264Request()
++                                guard active else { break }
++                                let quick = queue.sync { () -> H264EncodedFrame? in
++                                    guard active, let image = latest else { return nil }
++                                    return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
++                                }
++                                if let quick {
++                                    try conn.sendH264(quick.data, keyframe: quick.isKeyframe)
++                                    retryAttempt = 0; disconnectedSince = nil; first = false
++                                    report("正在投屏 · \(encodeWidth)×\(encodeHeight) · H.264")
++                                } else {
++                                    Thread.sleep(forTimeInterval: 0.01)
++                                }
++                                continue
++                            }
+                             let ready = queue.sync { latest != nil }
+                             let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
+                             if !ready || remaining > 0 {
+@@ -220,7 +412,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -509,7 +540,7 @@ index c8fcf80..4842e4a 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -228,10 +396,54 @@ final class CfmotoOutput {
+@@ -228,10 +420,54 @@ final class CfmotoOutput {
                              if disconnectedSince == nil { disconnectedSince = now }
                              clearConnection(conn)
                              conn.close()
@@ -567,7 +598,7 @@ index c8fcf80..4842e4a 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -247,6 +459,32 @@ final class CfmotoOutput {
+@@ -247,6 +483,32 @@ final class CfmotoOutput {
  
          private var active: Bool { lock.withLock { !cancelled } }
  
@@ -600,7 +631,7 @@ index c8fcf80..4842e4a 100644
          private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
              guard now - since >= 180 else { return false }
              onLog("\(profile.label)连续 3 分钟无法连接仪表，已自动停止以节省后台资源")
-@@ -255,8 +493,8 @@ final class CfmotoOutput {
+@@ -255,8 +517,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -611,7 +642,7 @@ index c8fcf80..4842e4a 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +504,14 @@ final class CfmotoOutput {
+@@ -266,14 +528,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -628,7 +659,7 @@ index c8fcf80..4842e4a 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +529,7 @@ final class CfmotoOutput {
+@@ -291,7 +553,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -637,7 +668,7 @@ index c8fcf80..4842e4a 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +538,37 @@ final class CfmotoOutput {
+@@ -300,6 +562,37 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -675,7 +706,7 @@ index c8fcf80..4842e4a 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -317,6 +586,34 @@ final class CfmotoOutput {
+@@ -317,6 +610,34 @@ final class CfmotoOutput {
                  return (true, false)
              }
              if firstFrame { onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）") }
@@ -710,7 +741,7 @@ index c8fcf80..4842e4a 100644
              if needsKeyframe { requestKeyframe() }
              guard accepted else { return }
              queue.async { [self] in
-@@ -380,7 +677,8 @@ final class CfmotoOutput {
+@@ -380,7 +701,8 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -720,7 +751,7 @@ index c8fcf80..4842e4a 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +709,17 @@ final class CfmotoOutput {
+@@ -411,6 +733,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -738,7 +769,7 @@ index c8fcf80..4842e4a 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +738,43 @@ final class CfmotoOutput {
+@@ -429,20 +762,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -1463,7 +1494,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..a6ef8f0 100644
+index e20cdee..3f3e897 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1620,7 +1651,7 @@ index e20cdee..a6ef8f0 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "k-v-49"
++    static let buildStamp = "k-w-50"
 +    private let wifiAutoStopSwitch = UISwitch()
 +    /// 等待网络期间已提示过的 SSID，避免每 4 秒刷一行日志。
 +    private var deferredAutoStartSSID: String?
@@ -1739,7 +1770,7 @@ index e20cdee..a6ef8f0 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin v33 修订v · 首帧即预热画中画 / 定格守卫不误报 / 后台预览静默 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin v33 修订w · 仪表一要就给（去掉固定节拍）/ 首帧即预热画中画 / 后台预览静默 · 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
