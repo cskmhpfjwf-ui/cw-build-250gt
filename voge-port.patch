@@ -195,7 +195,7 @@ index c3b1443..e4b26fc 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..dbc93ac 100644
+index c8fcf80..3dae411 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -694,7 +694,7 @@ index c8fcf80..dbc93ac 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +588,67 @@ final class CfmotoOutput {
+@@ -300,6 +588,71 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -707,7 +707,11 @@ index c8fcf80..dbc93ac 100644
 +            guard adaptiveCeiling > 0 else { return }
 +            let floor = 1_400_000
 +            var next = effectiveBitrate
-+            if spike {
++            // v33 修订z：静画面闸。修订y 实车有一批窗口「0.04–0.08 Mbit/s、单帧 160–200 字节、帧率却只有 22–26」，
++            // 这种数据量根本压不满 2.2 Mbit/s 的管道，帧率低是仪表侧渲染/往返开销，不是带宽。
++            // 以前照样判"带宽不足"往下砍（2.2 → 1.94），砍完画面更糊、帧率一点没涨。
++            let framesAreTiny = windowMbps < 0.5
++            if spike || framesAreTiny {
 +                // v33 修订y：窗口里有关键帧/超大帧时，低帧率是"一个 86 KB 的 IDR 占满管道"造成的，
 +                // 不是带宽不够。修订x 实车就是这样被连降三档压到 1.4 Mbit/s 以下（平均只有 0.92 Mbit/s），
 +                // 白白把整体清晰度让掉了。这种窗口只升不降。
@@ -722,7 +726,7 @@ index c8fcf80..dbc93ac 100644
 +            guard abs(next - effectiveBitrate) * 100 / max(1, effectiveBitrate) >= 8 else { return }
 +            effectiveBitrate = next
 +            encoder?.updateBitrate(next)
-+            onLog("【码率自适应】\(profile.label)\(spike ? "（含关键帧，只升不降）" : "")窗口 "
++            onLog("【码率自适应】\(profile.label)\(spike ? "（含关键帧，只升不降）" : (framesAreTiny ? "（静画面，不判带宽）" : ""))窗口 "
 +                  + String(format: "%.1f fps / %.2f Mbit/s", windowFps, windowMbps)
 +                  + " → 编码 " + String(format: "%.2f Mbit/s", Double(next) / 1_000_000)
 +                  + String(format: "（上限 %.1f，下限 1.4）", Double(adaptiveCeiling) / 1_000_000))
@@ -762,10 +766,18 @@ index c8fcf80..dbc93ac 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -317,6 +666,34 @@ final class CfmotoOutput {
+@@ -316,7 +669,41 @@ final class CfmotoOutput {
+                 queued += 1
                  return (true, false)
              }
-             if firstFrame { onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）") }
+-            if firstFrame { onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）") }
++            if firstFrame {
++                onLog("\(profile.label) 已收到 CarPlay 视频帧（首帧 \(data.count) 字节，关键帧=\(keyframe)）")
++                // v33 修订z：CarPlay 起的头常常不是关键帧，本机解码和仪表都得先等一个 IDR。
++                // 17:09 那场就是这么耽误到 6.1 秒首帧：先等 775 ms 的"显示积压"触发，再连撞几次 -12903。
++                // 这里收到第一帧就主动要关键帧，不等积压。
++                if !keyframe { requestKeyframe() }
++            }
 +            // CarPlay 侧诊断：每 300 帧记一次体积，并盯住「空帧」——空帧说明 iPhone 没吐真画面，
 +            // 仪表那侧必然是黑的，干等只会被仪表 45 秒后踢掉。
 +            let now = ProcessInfo.processInfo.systemUptime
@@ -797,7 +809,7 @@ index c8fcf80..dbc93ac 100644
              if needsKeyframe { requestKeyframe() }
              guard accepted else { return }
              queue.async { [self] in
-@@ -380,7 +757,11 @@ final class CfmotoOutput {
+@@ -380,7 +767,11 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -810,7 +822,7 @@ index c8fcf80..dbc93ac 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,6 +792,17 @@ final class CfmotoOutput {
+@@ -411,6 +802,17 @@ final class CfmotoOutput {
              }
          }
  
@@ -828,7 +840,7 @@ index c8fcf80..dbc93ac 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
              if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-@@ -429,20 +821,43 @@ final class CfmotoOutput {
+@@ -429,20 +831,43 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -1583,7 +1595,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..47c4ae9 100644
+index e20cdee..7a10a61 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -1740,7 +1752,7 @@ index e20cdee..47c4ae9 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "k-y-52"
++    static let buildStamp = "k-z-53"
 +    private let wifiAutoStopSwitch = UISwitch()
 +    /// 等待网络期间已提示过的 SSID，避免每 4 秒刷一行日志。
 +    private var deferredAutoStartSSID: String?
@@ -1859,7 +1871,7 @@ index e20cdee..47c4ae9 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin v33 修订y · 码率自适应排除关键帧尖峰 / IDR 5 秒 / 仪表一要就给 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin v33 修订z · 静画面不判带宽 / 首帧即要关键帧 / IDR 5 秒 · 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
