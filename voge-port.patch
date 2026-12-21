@@ -57980,7 +57980,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..aa6b6fc 100644
+index e20cdee..bed0912 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -58137,7 +58137,7 @@ index e20cdee..aa6b6fc 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-06"
++    static let buildStamp = "nd-07"
 +    /// 首页选定的车身配色（VehicleColorway.key）。
 +    static let vehicleColorwayKey = "vogeColorwayKey"
 +    private let wifiAutoStopSwitch = UISwitch()
@@ -58273,7 +58273,7 @@ index e20cdee..aa6b6fc 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.5 · 画面模块 / 会话模块（修订ai）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.6 · 设置收进扩展功能 / 匹配名单单页（修订aj）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -58558,7 +58558,7 @@ index e20cdee..aa6b6fc 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.5 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.6 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -59074,7 +59074,7 @@ index e20cdee..aa6b6fc 100644
              if needsNetworkDetails {
                  connection.append(.page(CWL("Wi-Fi 与网络"), icon: ("wifi", .systemBlue), detail: { [unowned self] in
                      self.running || self.waitingForNetwork ? nil : CWL("添加")
-@@ -3015,23 +3739,25 @@ extension ReceiverViewController {
+@@ -3015,24 +3739,21 @@ extension ReceiverViewController {
                          case .browser: return CWL("Wi-Fi 伴音")
                          }
                      }) { [unowned self] in self.soundPage() },
@@ -59086,16 +59086,14 @@ index e20cdee..aa6b6fc 100644
 +                    .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl)
                  ]),
 -                SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
-+                SettingsSection(CWL("自动与后台"), footer: CWL("两个开关都只在前台生效：iOS 不允许 App 在后台读 Wi-Fi。读名称需要定位权限。手动停止后，同一个 Wi-Fi 要重开开关或换个网络才会再触发。"), [
++                SettingsSection(CWL("自动与后台"), footer: CWL("两个开关都只在前台生效：iOS 不允许 App 在后台读 Wi-Fi。"),
++                               [
 +                    .control(CWL("连上 Wi-Fi 自动启动"), icon: ("wifi", .systemBlue), wifiAutoStartSwitch),
 +                    .control(CWL("离开该 Wi-Fi 自动停止"), icon: ("wifi.slash", .systemOrange), wifiAutoStopSwitch),
-+                    .field(CWL("Wi-Fi 名称"), wifiAutoStartField, placeholder: CWL("可只填前缀")),
-+                    .action(CWL("用当前 Wi-Fi 名称填入"), icon: ("dot.radiowaves.left.and.right", .systemBlue), detail: { [unowned self] in self.wifiAutoStart.currentSSID }) { [unowned self] in self.fillWiFiAutoStartName() },
-+                    .action(CWL("从最近的 Wi-Fi 选择"), icon: ("clock.arrow.circlepath", .systemGray), detail: { [unowned self] in
-+                        let count = self.wifiAutoStart.recentSSIDs.count
-+                        return count == 0 ? nil : CWL("{1} 个", [String(count)])
-+                    }) { [unowned self] in self.chooseRecentWiFi() },
-+                    .info(CWL("当前 Wi-Fi"), wifiAutoStartStatusText()),
++                    .page(CWL("Wi-Fi 匹配名单"), icon: ("text.badge.checkmark", .systemIndigo), detail: { [unowned self] in
++                        let pattern = (self.wifiAutoStartField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
++                        return pattern.isEmpty ? CWL("未填写") : pattern
++                    }) { [unowned self] in self.wifiMatchPage() },
                      .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                      .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
                  ]),
@@ -59106,14 +59104,51 @@ index e20cdee..aa6b6fc 100644
 -                    .page(CWL("请我喝杯咖啡"), icon: ("cup.and.saucer.fill", .systemOrange)) {
 -                        DeveloperSupportViewController()
 -                    },
+-                    .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() },
 +                SettingsSection(CWL("更多"), [
-+                    .page(CWL("车辆"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() },
-+                    .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() },
-+                    .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() },
-                     .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() },
++                    .page(CWL("扩展功能"), icon: ("square.grid.2x2.fill", .systemTeal), detail: CWL("电池 · 车辆 · 说明书 · 诊断")) { [unowned self] in self.extrasPage() },
                      .externalLink(CWL("反馈与建议"), icon: ("bubble.left.and.bubble.right.fill", .systemBlue)) {
                          UIApplication.shared.open(URL(string: "https://v.wjx.cn/vm/e5IX6eZ.aspx")!)
-@@ -3047,9 +3773,22 @@ extension ReceiverViewController {
+                     },
+@@ -3042,14 +3763,60 @@ extension ReceiverViewController {
+         }
+     }
+ 
++    /// 「Wi-Fi 匹配名单」：原来摊在根页的六行（开关、名称、两个填入动作、当前 Wi-Fi、长说明）收进一页。
++    fileprivate func wifiMatchPage() -> SettingsPageController {
++        page(CWL("Wi-Fi 匹配名单")) { [unowned self] in
++            [
++                SettingsSection(footer: CWL("名称可只填前缀（如 VOGE），多个用逗号分隔；只写 * 表示连上任何 Wi-Fi 都启动。读 Wi-Fi 名称需要定位权限。"), [
++                    .field(CWL("Wi-Fi 名称"), wifiAutoStartField, placeholder: CWL("可只填前缀")),
++                    .action(CWL("用当前 Wi-Fi 名称填入"), icon: ("dot.radiowaves.left.and.right", .systemBlue), detail: { [unowned self] in self.wifiAutoStart.currentSSID }) { [unowned self] in self.fillWiFiAutoStartName() },
++                    .action(CWL("从最近的 Wi-Fi 选择"), icon: ("clock.arrow.circlepath", .systemGray), detail: { [unowned self] in
++                        let count = self.wifiAutoStart.recentSSIDs.count
++                        return count == 0 ? nil : CWL("{1} 个", [String(count)])
++                    }) { [unowned self] in self.chooseRecentWiFi() },
++                    .info(CWL("当前 Wi-Fi"), wifiAutoStartStatusText())
++                ])
++            ]
++        }
++    }
++
++    /// 「扩展功能」：平时用不上、但偶尔要动的东西统一收在这里，根页只留一行。
++    fileprivate func extrasPage() -> SettingsPageController {
++        page(CWL("扩展功能")) { [unowned self] in
++            [
++                SettingsSection(CWL("车辆与电池"), [
++                    .page(CWL("车辆"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() },
++                    .page(CWL("电池与 BMS"), icon: ("battery.100", .systemGreen), detail: CWL("未启用时可忽略")) { [unowned self] in self.antBMS.settingsPage() }
++                ]),
++                SettingsSection(CWL("使用与排障"), footer: CWL("投屏不正常时先看「诊断与实验」里的运行日志，再从这里反馈。"), [
++                    .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() },
++                    .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() }
++                ])
++            ]
++        }
++    }
++
+     // MARK: CarPlay 画面
+ 
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -59139,7 +59174,7 @@ index e20cdee..aa6b6fc 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +4290,17 @@ extension ReceiverViewController {
+@@ -3551,6 +4318,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -59157,7 +59192,7 @@ index e20cdee..aa6b6fc 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3886,8 +4636,8 @@ extension ReceiverViewController {
+@@ -3886,8 +4664,8 @@ extension ReceiverViewController {
      }
  
      private func experimentSections() -> [SettingsSection] {
@@ -59168,7 +59203,7 @@ index e20cdee..aa6b6fc 100644
          ])
          var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
-@@ -3922,8 +4672,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4700,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -59203,7 +59238,7 @@ index e20cdee..aa6b6fc 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -3936,6 +4711,14 @@ extension ReceiverViewController {
+@@ -3936,6 +4739,14 @@ extension ReceiverViewController {
          page(CWL("关于")) { [unowned self] in
              [
                  SettingsSection([.view(self.aboutIdentityCard())]),
@@ -59218,7 +59253,7 @@ index e20cdee..aa6b6fc 100644
                  SettingsSection(footer: "Copyright © 2026 xmz28", self.aboutLinks())
              ]
          }
-@@ -4128,3 +4911,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4939,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
