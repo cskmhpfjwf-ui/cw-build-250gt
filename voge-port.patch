@@ -103613,7 +103613,7 @@ index 0000000..1509a3b
 +    }
 +}
 diff --git a/App/MotorcycleProfile.swift b/App/MotorcycleProfile.swift
-index 8629be4..58598b6 100644
+index 8629be4..928ac44 100644
 --- a/App/MotorcycleProfile.swift
 +++ b/App/MotorcycleProfile.swift
 @@ -2,8 +2,12 @@ import Foundation
@@ -103709,7 +103709,7 @@ index 8629be4..58598b6 100644
          if self == .kove625X {
              return CWL("已收到凯越 625X 实车出画反馈。先打开仪表互联页面，让 iPhone 加入仪表 Wi-Fi，再启动 CarPlay。")
          }
-@@ -74,7 +114,42 @@ enum MotorcycleProfile: String, CaseIterable {
+@@ -74,7 +114,50 @@ enum MotorcycleProfile: String, CaseIterable {
          if self == .zontes368G || self == .zontes703RR || self == .kove800X { text += "\n" + CWL("上游仍有部分功能或车型兼容性未确认，车把控制尚未接入。") }
          return text
      }
@@ -103717,6 +103717,14 @@ index 8629be4..58598b6 100644
 +    /// 无极 250GT（2024/25 款）：同一套 VOGE 会话，800×480 @30 FPS、2.5 Mbit/s（实际以仪表 0x0010 为准）。
 +    /// 无极仪表：面板尺寸由仪表在 0x0010 里报，CarPlay 渲染尺寸要跟着它走。
 +    var voge: Bool { self == .vogeDS625X || self == .voge250GT || self == .voge250GT24 || self == .vogeSR450X }
++    /// v34：设置了「自动」时本车型实际落到哪一档对时口径，设置页直接显示，不用翻日志去猜。
++    var vogeTimeClass: VogeTimeSyncClass {
++        switch self {
++        case .vogeSR450X: return .sr450x
++        case .voge250GT24: return .gen250Legacy24
++        default: return .gen250New
++        }
++    }
 +    /// 24 款 SR250GT：旧 RV 通道（10711/10710），800×480。实际生效的是 `pxcProfile.legacyRV`，
 +    /// 这个只读标记以前没人用（v33 修订j 清掉，避免以后改 24 款时改错一边）。
      var pxcProfile: CfmotoProfile {
