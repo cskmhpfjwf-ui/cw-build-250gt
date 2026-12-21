@@ -103613,7 +103613,7 @@ index 0000000..1509a3b
 +    }
 +}
 diff --git a/App/MotorcycleProfile.swift b/App/MotorcycleProfile.swift
-index 8629be4..928ac44 100644
+index 8629be4..8ea3ba8 100644
 --- a/App/MotorcycleProfile.swift
 +++ b/App/MotorcycleProfile.swift
 @@ -2,8 +2,12 @@ import Foundation
@@ -103665,7 +103665,7 @@ index 8629be4..928ac44 100644
 -        case .kove450Rally: return 640; case .kove800X: return 1024; case .ns150la: return 768; default: return 720 }
 +        switch self { case .sundiroNS125LA: return 480; case .shouqu: return 416; case .ns150la: return 768
 +        case .vogeDS625X: return 608; case .voge250GT: return 608; case .voge250GT24: return 480
-+        case .vogeSR450X: return 608
++        case .vogeSR450X: return 512
 +        case .kove625X, .koveInstrument: return 480
 +        case .moriniXCape1200: return 464; case .kove450Rally: return 640; case .kove800X: return 1024; default: return 720 }
      }
@@ -103682,7 +103682,7 @@ index 8629be4..928ac44 100644
 +            return "VOGE 专属会话 · H.264 · 1024×608（实测 2025 款）· 30 FPS · 仪表报 4.19 Mbit/s，建议 2.0 · 热点 VOGE-5G- / 网关 192.168.0.1 或 192.168.13.1 · 实际尺寸与码率以仪表 0x0010 为准"
 +        }
 +        if self == .vogeSR450X {
-+            return "VOGE 专属会话（沿用 250GT 25/26 款协议）· H.264 · 兜底 1024×608 · 30 FPS · 建议 2.0 Mbit/s · 实际尺寸、码率全部以仪表 0x0010 上报为准，不匹配就按上报值重启编码器"
++            return "VOGE 专属会话（沿用 250GT 25/26 款协议）· H.264 · 兜底 1024×512（实车 0x0010 上报值）· 30 FPS · 建议 2.0 Mbit/s · 实际尺寸、码率全部以仪表 0x0010 上报为准"
 +        }
 +        if self == .voge250GT24 {
 +            return "VOGE 专属会话（24 款旧通道）· H.264 · 800×480 · 30 FPS · 建议 2.0 Mbit/s · 唤醒后等仪表回连 10711（控制）/10710（数据）· 实际尺寸以仪表 0x0010 为准"
@@ -104033,7 +104033,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..e25c895 100644
+index e20cdee..81a7859 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -104190,7 +104190,7 @@ index e20cdee..e25c895 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-18"
++    static let buildStamp = "nd-19"
 +
 +    /// 主界面可选的无极车型：一个车型 = 一个协议档 + 一组官方配色。
 +    private static let homeVehicles: [HomeVehicleOption] = [
@@ -104201,7 +104201,7 @@ index e20cdee..e25c895 100644
 +                          detail: "1024×608 · 与 25 款同档 · 油箱 15L",
 +                          asset: "VehicleGen2Black", modeIndex: HeadUnitOutput.voge250GT.menuIndex),
 +        HomeVehicleOption(id: "sr450x", title: "SR450X",
-+                          detail: "1024×608 · 398cc 双缸踏板",
++                          detail: "1024×512 · 398cc 双缸踏板",
 +                          asset: "VehicleSR450X", modeIndex: HeadUnitOutput.vogeSR450X.menuIndex),
 +        HomeVehicleOption(id: "sr250gt24", title: "SR250GT 2024 款",
 +                          detail: "800×480 · 旧 RV 通道 · 外观同 25 款",
@@ -104379,7 +104379,7 @@ index e20cdee..e25c895 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.17 · 按车型分对时口径与时序（修订au）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.18 · 对时按车型 + 画布参数对齐官方时序（修订av）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -104851,7 +104851,7 @@ index e20cdee..e25c895 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.17 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.18 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -105972,10 +105972,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..487991a
+index 0000000..316e0eb
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1748 @@
+@@ -0,0 +1,1761 @@
 +import Foundation
 +
 +/// v33 修订p：仪表网段的公共存取（原来只藏在 CfmotoOutput.Session 里，private，别处拿不到）。
@@ -106729,14 +106729,18 @@ index 0000000..487991a
 +
 +        case 0x20000:
 +            try reply(socket, command)
-+            // v34：所有车型统一延后 300ms 再发画布参数，不再按 pageMode 决定是否「立刻发」。
-+            // 24 款实测「0x20000 一到就发 0x20020」会把 Tbox 时钟写成默认值；
-+            // 250GT 上延后已验证无害，450X 沿用同一套代码，不给它再冒这个险的机会。
-+            log("\(dashboard) 0x20000 已回 ACK；画布参数统一延后 300ms（不立即下发，避免重置仪表时钟）")
-+            scheduler.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-+                self?.startDisplayConfigurationIfNeeded(
-+                    on: socket,
-+                    reason: "0x20000 后 300ms 补发（v34 统一延后）")
++            // 24 款实测「0x20000 一到就发 0x20020」会把 Tbox 时钟写成默认值，所以一律不立刻发。
++            if timeClass == .sr450x {
++                // v34：SR450X 实车顺序是 0x10011 →（约 3 秒）→ 0x20000 → SN → 出画。
++                // 这里只回 ACK，画布参数交给 SN 校验通过后下发，完全对齐官方 Android 的次序。
++                log("\(dashboard) 0x20000 已回 ACK；画布参数等 SN 校验通过后下发（v34 按车型对时序）")
++            } else {
++                log("\(dashboard) 0x20000 已回 ACK；画布参数延后 300ms 下发（不立即发，避免重置仪表时钟）")
++                scheduler.asyncAfter(deadline: .now() + 0.3) { [weak self] in
++                    self?.startDisplayConfigurationIfNeeded(
++                        on: socket,
++                        reason: "0x20000 后 300ms 补发")
++                }
 +            }
 +
 +        case 0x30000, 0x33000, 0x34000, 0x80000:
@@ -106820,10 +106824,14 @@ index 0000000..487991a
 +        startHeartbeat(on: socket)
 +        // 5.4：8.51 同款补丁。某些固件回完 0x10011 就不再发 0x20000，
 +        // 仪表等不到 0x20020 前台状态会约 1 秒后静默断开（不报错、不发 MIRROR_START）。
-+        // 这里 300ms 没等到 0x20000 就自己开始发，不等对方。
-+        scheduler.asyncAfter(deadline: .now() + 0.3) { [weak self] in
++        // v34：SR450X 实测 0x10011 回完到 SN 校验之间有约 3 秒空档，兜底必须放后；
++        // 其它机型维持 300ms 老行为（已验证跑通的不动），正常路径等 SN 校验通过再发。
++        let fallbackDelay: TimeInterval = timeClass == .sr450x ? 3.5 : 0.3
++        scheduler.asyncAfter(deadline: .now() + fallbackDelay) { [weak self] in
 +            guard let self else { return }
-+            self.startDisplayConfigurationIfNeeded(on: socket, reason: "300ms 未等到 0x20000，主动补发")
++            self.startDisplayConfigurationIfNeeded(
++                on: socket,
++                reason: "最后兜底补发画布参数（\(fallbackDelay)s 未走到 SN 校验）")
 +        }
 +    }
 +
@@ -106856,6 +106864,11 @@ index 0000000..487991a
 +            try socket.write(TailingProtocol.control(0x20480, payload: try TailingProtocol.json(["page": 1])))
 +            log("\(dashboard) → SN 校验通过并跳到投屏页（0x20480 page:1）")
 +        }
++        // v34：画布参数（0x20020）首发改到 SN 校验之后。
++        // 实车 SR450X 日志显示：握手后 300ms 的兜底补发抢在 0x20000 与 SN 之前，
++        // 结果仪表在没走完鉴权流程时就吃到了 1024×608 的画布参数。
++        // 官方 Android 的顺序是 0x10011 → 0x20000 → SN → 画布/跳页，这里对齐。
++        self.startDisplayConfigurationIfNeeded(on: socket, reason: "SN 校验通过后补发画布参数（v34）")
 +    }
 +
 +    /// v33：会话结束时把压测指标打一行，便于按验收口径直接判读。
