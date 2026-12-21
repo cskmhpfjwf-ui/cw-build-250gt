@@ -43,7 +43,7 @@ index e228e31..573e063 100644
 +    }
  }
 diff --git a/App/AppReleaseViews.swift b/App/AppReleaseViews.swift
-index a691146..80b1b2a 100644
+index a691146..307ac5a 100644
 --- a/App/AppReleaseViews.swift
 +++ b/App/AppReleaseViews.swift
 @@ -1,3 +1,4 @@
@@ -51,7 +51,7 @@ index a691146..80b1b2a 100644
  import SwiftUI
  import UniformTypeIdentifiers
  
-@@ -468,3 +469,524 @@ private struct ReleaseNotesView: View {
+@@ -468,3 +469,477 @@ private struct ReleaseNotesView: View {
          .textSelection(.enabled)
      }
  }
@@ -100,7 +100,7 @@ index a691146..80b1b2a 100644
 +    @Published var trimName = "极夜黑"
 +    @Published var makeName = "无极"
 +    @Published var modelName = "SR250GT"
-+    @Published var editionLine = "| PRO 2025"
++    @Published var editionLine = "PRO 2025"
 +    @Published var vehicleAsset = "VehicleSR250GT"
 +    @Published var colorKey = "black"
 +    @Published var fpsBadge = "30 FPS"
@@ -148,7 +148,6 @@ index a691146..80b1b2a 100644
 +                    header
 +                    vehicleCard
 +                    carplayCard
-+                    displayCard
 +                    Text(model.buildLine)
 +                        .font(.system(size: 11))
 +                        .foregroundColor(HomeTheme.secondaryText.opacity(0.65))
@@ -204,17 +203,15 @@ index a691146..80b1b2a 100644
 +            }
 +            HStack(alignment: .center, spacing: 6) {
 +                VStack(alignment: .leading, spacing: 3) {
-+                    Text(model.makeName)
++                    Text(model.makeName + "  ·  " + model.editionLine)
 +                        .font(.system(size: 12.5, weight: .medium))
 +                        .foregroundColor(HomeTheme.secondaryText)
-+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-+                        Text(model.modelName)
-+                            .font(.system(size: 26, weight: .bold))
-+                            .foregroundColor(HomeTheme.primaryText)
-+                        Text(model.editionLine)
-+                            .font(.system(size: 12.5, weight: .medium))
-+                            .foregroundColor(HomeTheme.secondaryText)
-+                    }
++                        .lineLimit(1)
++                    Text(model.modelName)
++                        .font(.system(size: 26, weight: .bold))
++                        .foregroundColor(HomeTheme.primaryText)
++                        .lineLimit(1)
++                        .minimumScaleFactor(0.7)
 +                    stateRow.padding(.top, 3)
 +                }
 +                Spacer(minLength: 0)
@@ -284,51 +281,7 @@ index a691146..80b1b2a 100644
 +        .background(cardBackground)
 +    }
 +
-+    private var displayCard: some View {
-+        VStack(alignment: .leading, spacing: 0) {
-+            HStack(spacing: 7) {
-+                RoundedRectangle(cornerRadius: 1.5)
-+                    .fill(HomeTheme.accent)
-+                    .frame(width: 3, height: 12)
-+                Text("显示设置")
-+                    .font(.system(size: 12.5, weight: .semibold))
-+                    .foregroundColor(HomeTheme.secondaryText)
-+            }
-+            .padding(.bottom, 8)
-+            settingRow("车机画面", model.canvasValue, .settings)
-+            settingRow("画面位置", model.positionValue, .settings)
-+            settingRow("高级设置与日志", "完整设置 · 运行日志", .advanced)
-+        }
-+        .padding(17)
-+        .background(cardBackground)
-+    }
 +
-+    private func settingRow(_ title: String, _ detail: String, _ target: RowTarget) -> some View {
-+        Button(action: {
-+            switch target {
-+            case .settings: actions.settings()
-+            case .advanced: actions.advanced()
-+            }
-+        }) {
-+            HStack(spacing: 8) {
-+                Text(title)
-+                    .font(.system(size: 13.5, weight: .medium))
-+                    .foregroundColor(HomeTheme.primaryText.opacity(0.92))
-+                Spacer(minLength: 6)
-+                Text(detail)
-+                    .font(.system(size: 12))
-+                    .foregroundColor(HomeTheme.secondaryText)
-+                    .lineLimit(1)
-+                    .truncationMode(.tail)
-+                Image(systemName: "chevron.right")
-+                    .font(.system(size: 10.5, weight: .semibold))
-+                    .foregroundColor(HomeTheme.secondaryText.opacity(0.6))
-+            }
-+            .padding(.vertical, 11)
-+            .contentShape(Rectangle())
-+        }
-+        .buttonStyle(.plain)
-+    }
 +
 +    private var stateRow: some View {
 +        HStack(spacing: 5) {
@@ -57929,7 +57882,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..a602965 100644
+index e20cdee..9487ee3 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -58086,7 +58039,7 @@ index e20cdee..a602965 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-04"
++    static let buildStamp = "nd-05"
 +    /// 首页选定的车身配色（VehicleColorway.key）。
 +    static let vehicleColorwayKey = "vogeColorwayKey"
 +    private let wifiAutoStopSwitch = UISwitch()
@@ -58222,7 +58175,7 @@ index e20cdee..a602965 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.3 · 配色可选 / 设置四段 / 图标统一（修订ag）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.4 · 首页去掉重复设置卡 / 车型名单行（修订ah）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -58435,7 +58388,7 @@ index e20cdee..a602965 100644
 +        let colorway = VehicleColorway.find(UserDefaults.standard.string(forKey: Self.vehicleColorwayKey))
 +        model.colorKey = colorway.key
 +        model.trimName = CWL(colorway.name)
-+        model.editionLine = "| " + colorway.edition
++        model.editionLine = colorway.edition
 +        model.vehicleAsset = colorway.asset
 +
 +        let ssid = (ssidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -58493,7 +58446,7 @@ index e20cdee..a602965 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.3 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.4 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
