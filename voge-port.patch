@@ -57980,7 +57980,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..bed0912 100644
+index e20cdee..c6e7763 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -59106,7 +59106,7 @@ index e20cdee..bed0912 100644
 -                    },
 -                    .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() },
 +                SettingsSection(CWL("更多"), [
-+                    .page(CWL("扩展功能"), icon: ("square.grid.2x2.fill", .systemTeal), detail: CWL("电池 · 车辆 · 说明书 · 诊断")) { [unowned self] in self.extrasPage() },
++                    .page(CWL("扩展功能"), icon: ("square.grid.2x2.fill", .systemTeal), detail: { CWL("电池 · 车辆 · 说明书 · 诊断") }) { [unowned self] in self.extrasPage() },
                      .externalLink(CWL("反馈与建议"), icon: ("bubble.left.and.bubble.right.fill", .systemBlue)) {
                          UIApplication.shared.open(URL(string: "https://v.wjx.cn/vm/e5IX6eZ.aspx")!)
                      },
@@ -59137,7 +59137,7 @@ index e20cdee..bed0912 100644
 +            [
 +                SettingsSection(CWL("车辆与电池"), [
 +                    .page(CWL("车辆"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() },
-+                    .page(CWL("电池与 BMS"), icon: ("battery.100", .systemGreen), detail: CWL("未启用时可忽略")) { [unowned self] in self.antBMS.settingsPage() }
++                    .page(CWL("电池与 BMS"), icon: ("battery.100", .systemGreen), detail: { CWL("未启用时可忽略") }) { [unowned self] in self.antBMS.settingsPage() }
 +                ]),
 +                SettingsSection(CWL("使用与排障"), footer: CWL("投屏不正常时先看「诊断与实验」里的运行日志，再从这里反馈。"), [
 +                    .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() },
