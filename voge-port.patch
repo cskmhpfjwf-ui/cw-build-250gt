@@ -79881,7 +79881,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..11b496d 100644
+index e20cdee..63ea1d1 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -80047,7 +80047,7 @@ index e20cdee..11b496d 100644
 +        HomeTierOption(id: HeadUnitOutput.vogeSR450X.menuIndex, title: "SR450X", detail: "1024×608 · 30 FPS · 同上协议")
 +    ]
 +
-+    static func homeTierName(_ mode: HeadUnitOutput) -> String {
++    private static func homeTierName(_ mode: HeadUnitOutput) -> String {
 +        switch mode {
 +        case .voge250GT: return "250GT 2025–26 款"
 +        case .voge250GT24: return "250GT 2024 款"
