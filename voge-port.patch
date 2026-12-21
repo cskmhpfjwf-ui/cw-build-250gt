@@ -15355,7 +15355,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..7cbe174 100644
+index e20cdee..7243a8e 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -15512,7 +15512,7 @@ index e20cdee..7cbe174 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-01"
++    static let buildStamp = "nd-02"
 +    private let wifiAutoStopSwitch = UISwitch()
 +    /// 等待网络期间已提示过的 SSID，避免每 4 秒刷一行日志。
 +    private var deferredAutoStartSSID: String?
@@ -15646,7 +15646,7 @@ index e20cdee..7cbe174 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.0 · 首页仪表盘 + 仪表信息带（修订ad）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.1 · 首页常驻 / 仪表信息带（修订ae）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -15732,7 +15732,7 @@ index e20cdee..7cbe174 100644
              if profile.transport == .erya {
                  config.eryaVideoPort = UInt16(eryaVideoPortField.text ?? "") ?? 0
                  config.eryaControlPort = UInt16(eryaControlPortField.text ?? "") ?? 0
-@@ -1730,9 +1933,194 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1730,9 +1933,204 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              log(CWL("无法保存身份导入结果：{1}", [String(describing: error.localizedDescription)]))
          }
      }
@@ -15856,7 +15856,9 @@ index e20cdee..7cbe174 100644
 +        model.wifiValue = ssid.isEmpty ? CWL("未选择预设") : ssid
 +
 +        let raw = cfmotoStatus.text ?? ""
-+        if raw.contains("投屏") || raw.contains("已连接") {
++        if raw.contains("未取得 Wi-Fi") || raw.contains("等待重新连上") {
++            model.instrumentValue = CWL("等待热点")
++        } else if raw.contains("投屏") || raw.contains("已连接") {
 +            model.instrumentValue = CWL("已连接")
 +        } else if raw.contains("连接") || raw.contains("启动") || raw.contains("等待") {
 +            model.instrumentValue = CWL("连接中")
@@ -15878,7 +15880,9 @@ index e20cdee..7cbe174 100644
 +
 +        if running, displayedVideo {
 +            model.stateText = CWL("投屏运行中"); model.stateLevel = 0
-+        } else if running || waitingForNetwork {
++        } else if waitingForNetwork {
++            model.stateText = CWL("等待仪表热点"); model.stateLevel = 1
++        } else if running {
 +            model.stateText = CWL("正在连接"); model.stateLevel = 1
 +        } else {
 +            model.stateText = CWL("准备就绪"); model.stateLevel = 0
@@ -15892,7 +15896,10 @@ index e20cdee..7cbe174 100644
 +        model.fpsBadge = "\(fps) FPS"
 +        model.positionValue = CWL("自适应")
 +
-+        if running || waitingForNetwork {
++        if waitingForNetwork {
++            model.primaryTitle = CWL("取消连接"); model.primaryIcon = "xmark"
++            model.hintText = CWL("正在等手机拿到仪表热点的 IP；连上就自动出画")
++        } else if running {
 +            model.primaryTitle = CWL("停止投屏"); model.primaryIcon = "stop.fill"
 +            model.hintText = CWL("投屏进行中；退出全屏可回到这里")
 +        } else {
@@ -15900,14 +15907,17 @@ index e20cdee..7cbe174 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.0 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.1 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
 +
 +    private func updateHomeVisibility() {
 +        guard let homeView = homeHost?.view else { return }
-+        let hide = running || waitingForNetwork || fullscreenContainer != nil
++        // 新设计 1.1：以前「等待网络 / 建立画面」也把首页藏了，一按启动就直接露出底下那张老白页
++        // （10 月 21 日实拍那张「正在等待 Wi-Fi 分配 IP 地址…」）。现在只有真出画进全屏才藏，
++        // 中间过程全部留在新首页里显示，老页面退回成兜底设置页。
++        let hide = fullscreenContainer != nil
 +        guard homeView.isHidden != hide else { return }
 +        homeView.isHidden = hide
 +        navigationController?.setNavigationBarHidden(hide, animated: false)
@@ -15928,7 +15938,7 @@ index e20cdee..7cbe174 100644
          clearStartupHint()
          updateCheckTask?.cancel()
          view.endEditing(true)
-@@ -1837,6 +2225,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1837,6 +2235,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
              beginVehicleProjection()
              watchStartupAddress(address)
@@ -15936,7 +15946,7 @@ index e20cdee..7cbe174 100644
              return
          }
          guard let identity else { return }
-@@ -1950,7 +2339,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1950,7 +2349,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          networkStartupTask?.cancel()
          networkStartupTask = Task { [weak self] in
              var candidate: String?
@@ -15947,7 +15957,7 @@ index e20cdee..7cbe174 100644
                  try? await Task.sleep(nanoseconds: 500_000_000)
                  guard !Task.isCancelled, let self else { return }
                  let address = self.localCarPlayAddress
-@@ -2026,6 +2417,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2026,6 +2427,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          updateAirPlayStatus(CWL("等待启动 CarPlay。"))
          updateCarLifeStatus(CWL("等待启动 CarPlay。"))
          running = false
@@ -15955,7 +15965,7 @@ index e20cdee..7cbe174 100644
          sessionHasVehicleButton = false
          screenAdaptation?.cancel(); screenAdaptation = nil
          reportedScreen = nil; primaryViewer = nil; pendingRestartReason = nil
-@@ -2039,6 +2431,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2039,6 +2441,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          skippedLocalVideo = false
          videoActions.isHidden = true; controlBar.isHidden = true
          displayedVideo = false; didRequestImmediatePiP = false
@@ -15964,7 +15974,7 @@ index e20cdee..7cbe174 100644
          receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
          receiverBrowser.stop()
          modeControl.isEnabled = true
-@@ -2068,11 +2462,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2068,11 +2472,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          startupHintTask = task
          DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: task)
      }
@@ -15987,7 +15997,7 @@ index e20cdee..7cbe174 100644
      }
      @objc private func instrumentAutoStartChanged() {
          UserDefaults.standard.set(instrumentAutoStartSwitch.isOn, forKey: "experimentalInstrumentAutoStart")
-@@ -2103,7 +2504,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2103,7 +2514,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          instrumentAutoStartProbing = true
          let generation = instrumentAutoStartGeneration
          DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -16006,7 +16016,7 @@ index e20cdee..7cbe174 100644
              DispatchQueue.main.async { [weak self] in
                  guard let self else { return }
                  self.instrumentAutoStartProbing = false
-@@ -2113,11 +2524,172 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2113,11 +2534,172 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
                        UIApplication.shared.applicationState == .active, self.presentedViewController == nil,
                        self.instrumentAutoStartEndpoint()?.key == endpoint.key else { return }
                  self.instrumentAutoStartSuppressed = endpoint.key
@@ -16180,7 +16190,7 @@ index e20cdee..7cbe174 100644
      @objc private func modeChanged() {
          ensureInstrumentAutoStartTimer()
          if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
-@@ -2181,6 +2753,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2181,6 +2763,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zeehoAE4iFrameRateControl.isEnabled = value
          zeehoAE4iBitrateControl.isEnabled = value
          zeehoAE4iEncodeProfileControl.isEnabled = value
@@ -16189,7 +16199,7 @@ index e20cdee..7cbe174 100644
          cfmotoAddressField.isEnabled = value
          ninebotAddressField.isEnabled = value
          ninebot43AddressField.isEnabled = value
-@@ -2191,6 +2765,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2191,6 +2775,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zxmotoPortField.isEnabled = value
          carLifeAddressField.isEnabled = value
      }
@@ -16203,7 +16213,7 @@ index e20cdee..7cbe174 100644
      @objc private func willResignActive() {
          guard running else { return }
          // Normally already running; retry if foreground activation failed.
-@@ -2205,14 +2786,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2205,14 +2796,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              log("极核仪表继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
              return
          }
@@ -16225,7 +16235,7 @@ index e20cdee..7cbe174 100644
          receiver.setLocalVideoEnabled(true)
          if running { UIApplication.shared.isIdleTimerDisabled = true }
          resumeLocalVideo()
-@@ -2241,7 +2828,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2241,7 +2838,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          let timing = pictureInPictureTiming.selectedSegmentIndex
          pictureInPicture.setAutomatic(running && displayedVideo && timing != 0)
@@ -16237,7 +16247,7 @@ index e20cdee..7cbe174 100644
                presentedViewController == nil else { return }
          didRequestImmediatePiP = true
          _ = pictureInPicture.start()
-@@ -2340,6 +2930,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2340,6 +2940,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      }
      @objc private func foregrounded() {
          ensureInstrumentAutoStartTimer()
@@ -16245,7 +16255,7 @@ index e20cdee..7cbe174 100644
          refreshNetworkAddresses()
          guard running else {
              if !waitingForNetwork { modeChanged() }
-@@ -2351,19 +2942,65 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2351,19 +2952,65 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      @objc private func backgrounded() {
          instrumentAutoStartGeneration = UUID()
          instrumentAutoStartTimer?.invalidate(); instrumentAutoStartTimer = nil
@@ -16312,7 +16322,7 @@ index e20cdee..7cbe174 100644
      @objc private func copyLog() { UIPasteboard.general.string = lines.joined(separator: "\n") }
      private func log(_ message: String) {
          let timestamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
-@@ -2383,6 +3020,10 @@ extension ReceiverViewController {
+@@ -2383,6 +3030,10 @@ extension ReceiverViewController {
      /// Initial values and change handlers for every setting control. The controls live on the
      /// settings pages; the rest of this controller reads them directly.
      fileprivate func configureSettingsControls() {
@@ -16323,7 +16333,7 @@ index e20cdee..7cbe174 100644
          let brands: [(String, [HeadUnitOutput])] = [
              (CWL("九号"), [.ninebot43, .ninebot, .ninebotSeven]),
              (CWL("台铃"), [.tailing]),
-@@ -2391,7 +3032,7 @@ extension ReceiverViewController {
+@@ -2391,7 +3042,7 @@ extension ReceiverViewController {
              (CWL("首驱"), [.shouqu]),
              (CWL("本田"), [.ns150la, .sundiroNS125LA]),
              (CWL("张雪"), [.zxmoto25, .zxmoto26]),
@@ -16332,7 +16342,7 @@ index e20cdee..7cbe174 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -2449,6 +3090,25 @@ extension ReceiverViewController {
+@@ -2449,6 +3100,25 @@ extension ReceiverViewController {
          pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
          keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
          keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
@@ -16358,7 +16368,7 @@ index e20cdee..7cbe174 100644
          let savedOutput = defaults.object(forKey: "headUnitOutputV2") as? Int
          let previousOutput = defaults.object(forKey: "headUnitOutput") as? Int
          let legacyOutput: HeadUnitOutput = defaults.bool(forKey: "carLifeEnabled") ? .carLife : .browser
-@@ -2479,6 +3139,17 @@ extension ReceiverViewController {
+@@ -2479,6 +3149,17 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -16376,7 +16386,7 @@ index e20cdee..7cbe174 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -2580,6 +3251,25 @@ extension ReceiverViewController {
+@@ -2580,6 +3261,25 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -16402,7 +16412,7 @@ index e20cdee..7cbe174 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3021,6 +3711,17 @@ extension ReceiverViewController {
+@@ -3021,6 +3721,17 @@ extension ReceiverViewController {
                  SettingsSection("电池", [
                      .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
                  ]),
@@ -16420,7 +16430,7 @@ index e20cdee..7cbe174 100644
                  SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
                      .control(CWL("锁屏与后台继续运行"), icon: ("lock.fill", .systemPurple), keepAliveSwitch),
                      .control(CWL("画中画开启时机"), icon: ("pip.fill", .systemIndigo), pictureInPictureTiming)
-@@ -3047,9 +3748,22 @@ extension ReceiverViewController {
+@@ -3047,9 +3758,22 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -16446,7 +16456,7 @@ index e20cdee..7cbe174 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +4265,17 @@ extension ReceiverViewController {
+@@ -3551,6 +4275,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -16464,7 +16474,7 @@ index e20cdee..7cbe174 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3886,8 +4611,8 @@ extension ReceiverViewController {
+@@ -3886,8 +4621,8 @@ extension ReceiverViewController {
      }
  
      private func experimentSections() -> [SettingsSection] {
@@ -16475,7 +16485,7 @@ index e20cdee..7cbe174 100644
          ])
          var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
-@@ -3922,8 +4647,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4657,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -16510,7 +16520,7 @@ index e20cdee..7cbe174 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -4128,3 +4878,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4888,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
