@@ -105479,7 +105479,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..1094b7d 100644
+index e20cdee..56b7368 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -105636,7 +105636,7 @@ index e20cdee..1094b7d 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-12"
++    static let buildStamp = "nd-13"
 +
 +    /// 主界面可选的无极车型：一个车型 = 一个协议档 + 一组官方配色。
 +    private static let homeVehicles: [HomeVehicleOption] = [
@@ -105810,7 +105810,7 @@ index e20cdee..1094b7d 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.11 · 首页码率里程车速 / 定位与信息带解耦（修订ao）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.12 · 设置瘦身：去掉重复输出与实验项（修订ap）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -106144,7 +106144,7 @@ index e20cdee..1094b7d 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.11 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.12 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -106649,7 +106649,29 @@ index e20cdee..1094b7d 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -2980,9 +3793,7 @@ extension ReceiverViewController {
+@@ -2845,12 +3658,6 @@ extension ReceiverViewController {
+             .externalLink(CWL("GitHub 项目"), icon: ("chevron.left.forwardslash.chevron.right", .systemIndigo)) {
+                 UIApplication.shared.open(Self.projectURL)
+             },
+-            .action(CWL("检查更新"), icon: ("arrow.clockwise.circle.fill", .systemBlue), detail: { [unowned self] in
+-                self.checkingForUpdates ? CWL("检查中…") : nil
+-            }) { [unowned self] in self.checkForUpdates() },
+-            .action(CWL("版本记录"), icon: ("clock.arrow.circlepath", .systemPurple)) { [unowned self] in
+-                self.showVersionHistory()
+-            },
+             .page(CWL("赞赏与支持"), icon: ("hands.sparkles.fill", .systemOrange)) { ContributionsViewController() }
+         ]
+     }
+@@ -2866,7 +3673,7 @@ extension ReceiverViewController {
+                 ]),
+                 SettingsSection(CWL("2. 选一种输出"), [
+                     .guide(CWL("浏览器"), icon: ("globe", .systemTeal),
+-                           CWL("车机连同一个 Wi-Fi。在「当前输出」选浏览器，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。")),
++                           CWL("车机连同一个 Wi-Fi，启动 CarPlay，再用车机打开首页显示的 HTTP 地址。")),
+                     .guide(CWL("车机或仪表"), icon: ("car.fill", .systemIndigo),
+                            CWL("使用仪表时先加入仪表 Wi-Fi，再按首页连接卡的顺序操作。CarLife 先打开车机上的 CarLife；AirPlay 在首页选接收设备。"))
+                 ]),
+@@ -2980,16 +3787,13 @@ extension ReceiverViewController {
  
      fileprivate func rootSettingsPage() -> SettingsPageController {
          page(CWL("设置")) { [unowned self] in
@@ -106660,13 +106682,19 @@ index e20cdee..1094b7d 100644
              if needsNetworkDetails {
                  connection.append(.page(CWL("Wi-Fi 与网络"), icon: ("wifi", .systemBlue), detail: { [unowned self] in
                      self.running || self.waitingForNetwork ? nil : CWL("添加")
-@@ -3015,24 +3826,21 @@ extension ReceiverViewController {
+                 }) { [unowned self] in self.wifiForm(adding: true) })
+             }
+             connection.append(.page(CWL("Wi-Fi 预设"), icon: ("list.bullet", .systemBlue), detail: { WiFiPresetStore.selected()?.ssid ?? CWL("未选择") }) { [unowned self] in self.presetsPage() })
+-            connection.append(.control(CWL("当前输出"), icon: ("point.3.connected.trianglepath.dotted", .systemIndigo), headUnitOutput))
+             if supportsNinebotVehicle {
+                 connection.append(.page(CWL("车辆配对"), icon: ("scooter", .systemBlue), detail: { [unowned self] in
+                     self.ninebotVehicle?.garage.selected?.name ?? CWL("未选车辆")
+@@ -3015,24 +3819,20 @@ extension ReceiverViewController {
                          case .browser: return CWL("Wi-Fi 伴音")
                          }
                      }) { [unowned self] in self.soundPage() },
 -                    .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl),
 -                    .page(CWL("车辆"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() }
-+                    .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl)
                  ]),
 -                SettingsSection("电池", [
 -                    .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
@@ -106696,7 +106724,7 @@ index e20cdee..1094b7d 100644
                      .externalLink(CWL("反馈与建议"), icon: ("bubble.left.and.bubble.right.fill", .systemBlue)) {
                          UIApplication.shared.open(URL(string: "https://v.wjx.cn/vm/e5IX6eZ.aspx")!)
                      },
-@@ -3042,14 +3850,60 @@ extension ReceiverViewController {
+@@ -3042,14 +3842,59 @@ extension ReceiverViewController {
          }
      }
  
@@ -106721,9 +106749,8 @@ index e20cdee..1094b7d 100644
 +    fileprivate func extrasPage() -> SettingsPageController {
 +        page(CWL("扩展功能")) { [unowned self] in
 +            [
-+                SettingsSection(CWL("车辆与电池"), [
-+                    .page(CWL("车辆"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() },
-+                    .page(CWL("电池与 BMS"), icon: ("battery.100", .systemGreen), detail: { CWL("未启用时可忽略") }) { [unowned self] in self.antBMS.settingsPage() }
++                SettingsSection(CWL("车辆"), [
++                    .page(CWL("车辆"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() }
 +                ]),
 +                SettingsSection(CWL("使用与排障"), footer: CWL("投屏不正常时先看「诊断与实验」里的运行日志，再从这里反馈。"), [
 +                    .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() },
@@ -106760,7 +106787,51 @@ index e20cdee..1094b7d 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +4405,17 @@ extension ReceiverViewController {
+@@ -3099,15 +3944,7 @@ extension ReceiverViewController {
+                 ]
+             }
+             var size: [SettingsRow] = [.control(CWL("画面尺寸"), icon: ("aspectratio.fill", .systemGreen), sizeModeControl)]
+-            if followsCarScreen {
+-                size.append(.page(CWL("车机屏幕"), icon: ("display", .systemGreen), detail: { [unowned self] in
+-                    self.targetScreen?.title ?? CWL("尚未记录")
+-                }) { [unowned self] in self.screensPage() })
+-            }
+             size.append(.control(followsCarScreen ? CWL("最高分辨率") : CWL("分辨率"), icon: ("arrow.up.left.and.arrow.down.right", .systemGreen), resolutionControl))
+-            if !followsCarScreen {
+-                size.append(.control(CWL("画面比例"), icon: ("aspectratio", .systemGreen), aspectRatioControl))
+-            }
+             if UIDevice.current.userInterfaceIdiom == .pad, modeControl.selectedSegmentIndex != 2 {
+                 size.append(.control(CWL("CarPlay 方向"), icon: ("rotate.right.fill", .systemGreen), orientationControl))
+             }
+@@ -3118,15 +3955,14 @@ extension ReceiverViewController {
+                     : CWL("选择比例后按分辨率档位计算尺寸，短边至少 320 像素，实际值见下方。2K/4K 会增加发热和带宽。"))
+                     + (!followsCarScreen && outputMode != .browser ? CWL("\n此输出受 1920×1080 限制，较长的竖屏比例以实际尺寸为准。") : "")
+                     + CWL("\n下次启动：{1}×{2} · {3} FPS · {4}", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName)]), size),
+-                SettingsSection(footer: CWL("自动帧率根据主网页选择 30 或 60 FPS。支持 H.265 的主网页会优先使用 H.265。"), [
+-                    .control(CWL("视频编码"), icon: ("film.fill", .systemGreen), codecControl),
++                SettingsSection(footer: CWL("自动帧率根据主网页选择 30 或 60 FPS。"), [
+                     .control(CWL("帧率"), icon: ("gauge.with.dots.needle.67percent", .systemGreen), frameRateControl)
+                 ]),
+                 SettingsSection(footer: CWL("浏览器画面持续卡顿时，自动以更轻的画面重启 CarPlay（先降到 30 FPS，再降到 720P），每次连接最多两次。"), [
+                     .control(CWL("自动重启"), icon: ("arrow.clockwise", .systemGreen), autoRestartSwitch)
+                 ]),
+                 viewAreaSection(),
+-                SettingsSection(CWL("图标"), footer: CWL("图标越小，一页放下的越多。可以在「车机屏幕」为不同屏幕保存图标大小。"), [
++                SettingsSection(CWL("图标"), footer: CWL("图标越小，一页放下的越多。"), [
+                     .control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)
+                 ]),
+                 SettingsSection(footer: editingLockedFooter, [])
+@@ -3386,8 +4222,7 @@ extension ReceiverViewController {
+             fields += [
+                 .field(CWL("Wi-Fi 名称"), ssidField),
+                 .field(CWL("密码"), passwordField, placeholder: CWL("开放网络留空")),
+-                .control(CWL("开放网络（无密码）"), openNetworkSwitch),
+-                .field(CWL("兼容信道"), channelField, placeholder: "36")
++                .control(CWL("开放网络（无密码）"), openNetworkSwitch)
+             ]
+             var sections: [SettingsSection] = []
+             if !current.isEmpty { sections.append(SettingsSection(current)) }
+@@ -3551,6 +4386,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -106778,7 +106849,7 @@ index e20cdee..1094b7d 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3886,8 +4751,8 @@ extension ReceiverViewController {
+@@ -3886,8 +4732,8 @@ extension ReceiverViewController {
      }
  
      private func experimentSections() -> [SettingsSection] {
@@ -106789,7 +106860,7 @@ index e20cdee..1094b7d 100644
          ])
          var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
-@@ -3922,8 +4787,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4768,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -106824,7 +106895,7 @@ index e20cdee..1094b7d 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -3936,6 +4826,14 @@ extension ReceiverViewController {
+@@ -3936,6 +4807,14 @@ extension ReceiverViewController {
          page(CWL("关于")) { [unowned self] in
              [
                  SettingsSection([.view(self.aboutIdentityCard())]),
@@ -106839,7 +106910,7 @@ index e20cdee..1094b7d 100644
                  SettingsSection(footer: "Copyright © 2026 xmz28", self.aboutLinks())
              ]
          }
-@@ -4128,3 +5026,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +5007,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
