@@ -57929,7 +57929,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..a9029f3 100644
+index e20cdee..a602965 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -59142,7 +59142,7 @@ index e20cdee..a9029f3 100644
          page(CWL("关于")) { [unowned self] in
              [
                  SettingsSection([.view(self.aboutIdentityCard())]),
-+                SettingsSection(header: CWL("支持作者"), [
++                SettingsSection(CWL("支持作者"), [
 +                    .externalLink(CWL("关注作者"), icon: ("heart.fill", .systemRed), detail: CWL("抖音")) {
 +                        UIApplication.shared.open(Self.authorURL)
 +                    },
