@@ -102528,10 +102528,10 @@ index c3b1443..e4b26fc 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index c8fcf80..1b3eac4 100644
+index c8fcf80..0a63e2d 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
-@@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
+@@ -19,6 +19,12 @@ struct CfmotoProfile: Equatable {
      let label: String
  
      var discoversEasyConn = false
@@ -102539,10 +102539,12 @@ index c8fcf80..1b3eac4 100644
 +    var voge = false
 +    /// 24 款 250GT：唤醒后仪表走旧 RV 通道（10711/10710），面板 800×480。
 +    var legacyRV = false
++    /// v34：auto 对时模式下按车型取默认口径（250GT 25/26 / 24 款 / SR450X 三套）。
++    var vogeTimeClass: VogeTimeSyncClass = .gen250New
      var pxcVariant: PxcConnection.Variant = .standard
  
      static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
-@@ -31,8 +35,11 @@ struct CfmotoProfile: Equatable {
+@@ -31,8 +37,11 @@ struct CfmotoProfile: Equatable {
  
      /// 极核 AE2 逻辑：只保证偶数，不按 16 对齐。
      /// 800×386 → 800×386，1024×515 → 1024×516。
@@ -102554,7 +102556,7 @@ index c8fcf80..1b3eac4 100644
  
      /// 极核码率公式：2.5 Mbit/s @25 FPS，按协商帧率线性换算。
      static func bitrate(for fps: Int) -> Int { 2_500_000 * max(1, fps) / 25 }
-@@ -44,6 +51,9 @@ struct CfmotoProfile: Equatable {
+@@ -44,6 +53,9 @@ struct CfmotoProfile: Equatable {
  final class CfmotoOutput {
      private let queue: DispatchQueue
      private var session: Session?
@@ -102564,7 +102566,7 @@ index c8fcf80..1b3eac4 100644
  
      init(name: String = "cfmoto") {
          queue = DispatchQueue(label: "CarWithin.\(name)", qos: .userInitiated)
-@@ -53,11 +63,18 @@ final class CfmotoOutput {
+@@ -53,11 +65,18 @@ final class CfmotoOutput {
  
      func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
                 onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
@@ -102585,7 +102587,7 @@ index c8fcf80..1b3eac4 100644
          session = next
          next.start()
      }
-@@ -67,6 +84,18 @@ final class CfmotoOutput {
+@@ -67,6 +86,18 @@ final class CfmotoOutput {
          session?.append(data, keyframe: keyframe)
      }
  
@@ -102604,7 +102606,7 @@ index c8fcf80..1b3eac4 100644
      func stop() {
          guard let previous = session else { return }
          session = nil
-@@ -81,6 +110,28 @@ final class CfmotoOutput {
+@@ -81,6 +112,28 @@ final class CfmotoOutput {
          let onLog: (String) -> Void
          let requestKeyframe: () -> Void
          let onGiveUp: (() -> Void)?
@@ -102633,7 +102635,7 @@ index c8fcf80..1b3eac4 100644
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -100,7 +151,10 @@ final class CfmotoOutput {
+@@ -100,7 +153,10 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -102645,7 +102647,7 @@ index c8fcf80..1b3eac4 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -108,39 +162,120 @@ final class CfmotoOutput {
+@@ -108,39 +164,120 @@ final class CfmotoOutput {
          private var parameters = VideoParameterSets(codec: .h264)
          private var waitingForIDR = true
          private var latest: CVPixelBuffer?
@@ -102771,7 +102773,7 @@ index c8fcf80..1b3eac4 100644
                      if profile.pxcVariant == .ns150la, let since = disconnectedSince {
                          if reconnectExpired(since: since) { break }
                          guard let current = PxcConnection.ns150laRetryAddress(
-@@ -151,35 +286,141 @@ final class CfmotoOutput {
+@@ -151,35 +288,142 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -102787,6 +102789,7 @@ index c8fcf80..1b3eac4 100644
 +                                         defaultWidth: profile.vogeWidth, defaultHeight: profile.vogeHeight,
 +                                         defaultFPS: profile.fps, legacyRV: profile.legacyRV,
 +                                         timeSyncMode: self.timeSyncMode,
++                                         timeClass: profile.vogeTimeClass,
 +                                         pageMode: self.pageMode,
 +                                         skipSnAck: self.skipSnAck,
 +                                         localAddressProvider: { ReceiverConfiguration.wifiIPv4Address() },
@@ -102920,7 +102923,7 @@ index c8fcf80..1b3eac4 100644
                              let ready = queue.sync { latest != nil }
                              let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                              if !ready || remaining > 0 {
-@@ -220,7 +461,7 @@ final class CfmotoOutput {
+@@ -220,7 +464,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -102929,7 +102932,7 @@ index c8fcf80..1b3eac4 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -228,10 +469,54 @@ final class CfmotoOutput {
+@@ -228,10 +472,54 @@ final class CfmotoOutput {
                              if disconnectedSince == nil { disconnectedSince = now }
                              clearConnection(conn)
                              conn.close()
@@ -102987,7 +102990,7 @@ index c8fcf80..1b3eac4 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -247,6 +532,32 @@ final class CfmotoOutput {
+@@ -247,6 +535,32 @@ final class CfmotoOutput {
  
          private var active: Bool { lock.withLock { !cancelled } }
  
@@ -103020,7 +103023,7 @@ index c8fcf80..1b3eac4 100644
          private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
              guard now - since >= 180 else { return false }
              onLog("\(profile.label)连续 3 分钟无法连接仪表，已自动停止以节省后台资源")
-@@ -255,8 +566,8 @@ final class CfmotoOutput {
+@@ -255,8 +569,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -103031,7 +103034,7 @@ index c8fcf80..1b3eac4 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -266,14 +577,14 @@ final class CfmotoOutput {
+@@ -266,14 +580,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -103048,7 +103051,7 @@ index c8fcf80..1b3eac4 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -291,7 +602,7 @@ final class CfmotoOutput {
+@@ -291,7 +605,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -103057,7 +103060,7 @@ index c8fcf80..1b3eac4 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -300,6 +611,78 @@ final class CfmotoOutput {
+@@ -300,6 +614,78 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -103136,7 +103139,7 @@ index c8fcf80..1b3eac4 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -316,7 +699,41 @@ final class CfmotoOutput {
+@@ -316,7 +702,41 @@ final class CfmotoOutput {
                  queued += 1
                  return (true, false)
              }
@@ -103179,7 +103182,7 @@ index c8fcf80..1b3eac4 100644
              if needsKeyframe { requestKeyframe() }
              guard accepted else { return }
              queue.async { [self] in
-@@ -380,7 +797,11 @@ final class CfmotoOutput {
+@@ -380,7 +800,11 @@ final class CfmotoOutput {
                          guard now - lastCodecFailure >= 0.5 else { return nil }
                          let level = profile.pxcVariant == .ns150la ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
                          encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
@@ -103192,7 +103195,7 @@ index c8fcf80..1b3eac4 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -411,9 +832,21 @@ final class CfmotoOutput {
+@@ -411,9 +835,21 @@ final class CfmotoOutput {
              }
          }
  
@@ -103215,7 +103218,7 @@ index c8fcf80..1b3eac4 100644
              let buffer: CVPixelBuffer
              if let existing = scaledBuffer, scaledBufferSize == (width, height) {
                  buffer = existing
-@@ -429,20 +862,52 @@ final class CfmotoOutput {
+@@ -429,20 +865,52 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -103610,7 +103613,7 @@ index 0000000..1509a3b
 +    }
 +}
 diff --git a/App/MotorcycleProfile.swift b/App/MotorcycleProfile.swift
-index 8629be4..08ff928 100644
+index 8629be4..58598b6 100644
 --- a/App/MotorcycleProfile.swift
 +++ b/App/MotorcycleProfile.swift
 @@ -2,8 +2,12 @@ import Foundation
@@ -103706,7 +103709,7 @@ index 8629be4..08ff928 100644
          if self == .kove625X {
              return CWL("已收到凯越 625X 实车出画反馈。先打开仪表互联页面，让 iPhone 加入仪表 Wi-Fi，再启动 CarPlay。")
          }
-@@ -74,7 +114,38 @@ enum MotorcycleProfile: String, CaseIterable {
+@@ -74,7 +114,42 @@ enum MotorcycleProfile: String, CaseIterable {
          if self == .zontes368G || self == .zontes703RR || self == .kove800X { text += "\n" + CWL("上游仍有部分功能或车型兼容性未确认，车把控制尚未接入。") }
          return text
      }
@@ -103721,24 +103724,28 @@ index 8629be4..08ff928 100644
 +            var profile = CfmotoProfile(width: width, height: height, fps: 30, bitrate: 4_194_304,
 +                                        label: title, discoversEasyConn: true)
 +            profile.voge = true
++            profile.vogeTimeClass = .gen250New
 +            return profile
 +        }
 +        if self == .voge250GT {
 +            var profile = CfmotoProfile(width: width, height: height, fps: 30, bitrate: 2_500_000,
 +                                        label: title, discoversEasyConn: true)
 +            profile.voge = true
++            profile.vogeTimeClass = .gen250New
 +            return profile
 +        }
 +        if self == .vogeSR450X {
 +            var profile = CfmotoProfile(width: width, height: height, fps: 30, bitrate: 2_000_000,
 +                                        label: title, discoversEasyConn: true)
 +            profile.voge = true
++            profile.vogeTimeClass = .sr450x
 +            return profile
 +        }
 +        if self == .voge250GT24 {
 +            var profile = CfmotoProfile(width: width, height: height, fps: 30, bitrate: 2_000_000,
 +                                        label: title, discoversEasyConn: true)
 +            profile.voge = true
++            profile.vogeTimeClass = .gen250Legacy24
 +            profile.legacyRV = true
 +            return profile
 +        }
@@ -104018,7 +104025,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..18da214 100644
+index e20cdee..e25c895 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -104175,7 +104182,7 @@ index e20cdee..18da214 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-17"
++    static let buildStamp = "nd-18"
 +
 +    /// 主界面可选的无极车型：一个车型 = 一个协议档 + 一组官方配色。
 +    private static let homeVehicles: [HomeVehicleOption] = [
@@ -104364,7 +104371,7 @@ index e20cdee..18da214 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.16 · 首页合卡与链路进度（修订at）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.17 · 按车型分对时口径与时序（修订au）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -104836,7 +104843,7 @@ index e20cdee..18da214 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.16 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.17 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -105543,7 +105550,7 @@ index e20cdee..18da214 100644
              ]
              var sections: [SettingsSection] = []
              if !current.isEmpty { sections.append(SettingsSection(current)) }
-@@ -3551,6 +4516,17 @@ extension ReceiverViewController {
+@@ -3551,6 +4516,19 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -105552,7 +105559,9 @@ index e20cdee..18da214 100644
 +                    rows.append(.info(CWL("当前上限"), selectedVogeBitrateCap.title))
 +                    rows.append(.info(CWL("说明"), CWL("仪表 0x0010 报的码率高于上限时按上限编码。250GT 花屏、卡顿先降到 1.5 Mbit/s 试；画面偏糊再往上调。")))
 +                    rows.append(.control(CWL("仪表校时"), icon: ("clock.badge.exclamationmark", .systemBlue), vogeTimeSyncModeControl))
-+                    rows.append(.info(CWL("当前策略"), selectedVogeTimeSyncMode.title))
++                    rows.append(.info(CWL("当前策略"), selectedVogeTimeSyncMode == .auto
++                        ? CWL("自动 → ") + profile.vogeTimeClass.title
++                        : selectedVogeTimeSyncMode.title))
 +                    rows.append(.control(CWL("跳投屏页"), icon: ("arrow.turn.down.right", .systemTeal), vogePageModeControl))
 +                    rows.append(.info(CWL("说明"), CWL("v30 结论：24 款时钟变 2022 的元凶是「跳投屏页」命令本身（0x20480 与 0x20490 都会触发），与对时包无关。现在默认不发跳页命令，仪表收到 0x20020 画布参数会自己切到投屏页，实测画面正常、时钟正常。")))
 +                    rows.append(.info(CWL("说明"), CWL("v27：「自动」= 官方三字段（time/currentTime/currentTimeZone，毫秒，不带 dateTime），照官方 Android SDK 原样回。24 款曾因带 dateTime 的格式被写成 2022；实测「完全静默」也救不回来，说明 Tbox 在会话结束时会把手机时间落盘。仍不对就依次试「毫秒·点分 / 秒级 / 原包回显」。")))
@@ -105561,7 +105570,7 @@ index e20cdee..18da214 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3886,8 +4862,8 @@ extension ReceiverViewController {
+@@ -3886,8 +4864,8 @@ extension ReceiverViewController {
      }
  
      private func experimentSections() -> [SettingsSection] {
@@ -105572,7 +105581,7 @@ index e20cdee..18da214 100644
          ])
          var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
-@@ -3922,8 +4898,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4900,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -105607,7 +105616,7 @@ index e20cdee..18da214 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -3936,6 +4937,14 @@ extension ReceiverViewController {
+@@ -3936,6 +4939,14 @@ extension ReceiverViewController {
          page(CWL("关于")) { [unowned self] in
              [
                  SettingsSection([.view(self.aboutIdentityCard())]),
@@ -105622,7 +105631,7 @@ index e20cdee..18da214 100644
                  SettingsSection(footer: "Copyright © 2026 xmz28", self.aboutLinks())
              ]
          }
-@@ -4128,3 +5137,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +5139,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
@@ -105955,10 +105964,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..f3f5140
+index 0000000..487991a
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1714 @@
+@@ -0,0 +1,1748 @@
 +import Foundation
 +
 +/// v33 修订p：仪表网段的公共存取（原来只藏在 CfmotoOutput.Session 里，private，别处拿不到）。
@@ -105986,6 +105995,26 @@ index 0000000..f3f5140
 +/// 仪表校时策略（v19）。
 +///
 +/// 实车反馈：**只有 24 款（咕咕行协议，走旧 RV 通道 10711/10710）**会在收到我方 0x10451 之后
++/// v34：auto 模式下按车型给默认口径，不再全局一套。
++/// 起因：SR450X 整套沿用 250GT 的 PXC 会话，但它的 Tbox 固件是另一版；
++/// 250GT 上验证过的「时钟安全」结论不能直接套过去，所以按车型分开。
++enum VogeTimeSyncClass: Int {
++    /// 250GT 25/26 款、DS625X：官方三字段（毫秒，不带 dateTime）。
++    case gen250New = 0
++    /// 24 款（咕咕行固件 / 旧 RV 通道）：原包回显，原包里带有效日期就一个字不改。
++    case gen250Legacy24 = 1
++    /// SR450X：完全不碰仪表时间语义，连 0x10451 空包都不发。
++    case sr450x = 2
++
++    var title: String {
++        switch self {
++        case .gen250New: return CWL("250GT 25/26 款 · 官方三字段")
++        case .gen250Legacy24: return CWL("24 款 · 原包回显")
++        case .sr450x: return CWL("SR450X · 完全不发")
++        }
++    }
++}
++
 +/// 把仪表时钟写成 2022 年；25/26 款同样回包一切正常。说明 24 款固件不认这套字段/单位，
 +/// 解析失败就落到固件默认的 2022-01-01。
 +/// 所以 24 款默认「不回」（只回空包 ACK），先保证仪表自己走时不受任何干扰，
@@ -106015,7 +106044,7 @@ index 0000000..f3f5140
 +
 +    var title: String {
 +        switch self {
-+        case .auto: return CWL("自动（24 款完全静默，其它毫秒）")
++        case .auto: return CWL("自动（按车型：250GT 三字段 / 24 款原包回显 / 450X 不发）")
 +        case .silent: return CWL("不回（空 ACK）")
 +        case .millisecondsDot: return CWL("毫秒 · 点分日期")
 +        case .millisecondsColon: return CWL("毫秒 · 冒号日期")
@@ -106113,6 +106142,8 @@ index 0000000..f3f5140
 +    private let defaultSize: PxcConnection.MediaSize
 +    /// v19：仪表校时策略。默认 auto，24 款落到 silent。
 +    private let timeSyncMode: VogeTimeSyncMode
++    /// v34：auto 模式下按车型取默认口径（250GT 25/26 / 24 款 / SR450X 三套）。
++    private let timeClass: VogeTimeSyncClass
 +    /// 老款（24 款 250GT）：仪表唤醒后走 10711/10710 旧 RV 通道，画面 800×480。
 +    private let legacyRV: Bool
 +    /// v28：跳投屏页用哪条命令（0=0x20480 page:1，1=0x20490 status:0，2=不发）。
@@ -106220,6 +106251,7 @@ index 0000000..f3f5140
 +         defaultWidth: Int = 1024, defaultHeight: Int = 608, defaultFPS: Int = 30,
 +         legacyRV: Bool = false,
 +         timeSyncMode: VogeTimeSyncMode = .auto,
++         timeClass: VogeTimeSyncClass = .gen250New,
 +         pageMode: Int = 0,
 +         skipSnAck: Bool = true,
 +         localAddressProvider: (() -> String?)? = nil,
@@ -106234,6 +106266,7 @@ index 0000000..f3f5140
 +        self.log = log
 +        self.legacyRV = legacyRV
 +        self.timeSyncMode = timeSyncMode
++        self.timeClass = timeClass
 +        self.pageMode = pageMode
 +        self.skipSnAck = skipSnAck
 +        self.defaultSize = PxcConnection.MediaSize(width: defaultWidth, height: defaultHeight, fps: defaultFPS)
@@ -106688,12 +106721,14 @@ index 0000000..f3f5140
 +
 +        case 0x20000:
 +            try reply(socket, command)
-+            if pageMode == 2 {
-+                // v32：实测验证通过的那条时序——0x20000 只回 ACK，画布等 SN 校验走完再发。
-+                // 若在这里立刻发 0x20020，24 款仪表 RTC 会被清成默认值（2022 或 2026/01/01）。
-+                log("\(dashboard) 0x20000 已回 ACK；画布留给 SN 校验之后的 300ms 补发（已验证时序）")
-+            } else {
-+                startDisplayConfigurationIfNeeded(on: socket, reason: "仪表打开控制通道 0x20000")
++            // v34：所有车型统一延后 300ms 再发画布参数，不再按 pageMode 决定是否「立刻发」。
++            // 24 款实测「0x20000 一到就发 0x20020」会把 Tbox 时钟写成默认值；
++            // 250GT 上延后已验证无害，450X 沿用同一套代码，不给它再冒这个险的机会。
++            log("\(dashboard) 0x20000 已回 ACK；画布参数统一延后 300ms（不立即下发，避免重置仪表时钟）")
++            scheduler.asyncAfter(deadline: .now() + 0.3) { [weak self] in
++                self?.startDisplayConfigurationIfNeeded(
++                    on: socket,
++                    reason: "0x20000 后 300ms 补发（v34 统一延后）")
 +            }
 +
 +        case 0x30000, 0x33000, 0x34000, 0x80000:
@@ -106976,11 +107011,19 @@ index 0000000..f3f5140
 +    /// auto：24 款（咕咕行固件 / 旧 RV 通道）走原包回显，25/26 款维持 v17 的毫秒 + 冒号口径。
 +    private var effectiveTimeSyncMode: VogeTimeSyncMode {
 +        guard timeSyncMode == .auto else { return timeSyncMode }
-+        // v27：实车证明「零回包」也救不回来（v26 日志：1 次请求、0 字节回、退出照样 2022）。
-+        // 说明 24 款的 Tbox 在会话结束时会把「手机给的时间」落盘，我们不给就等于落默认值 2022。
-+        // 于是改回官方口径：照 Android SDK 的 0x10450 分支，只回三个字段、毫秒、不带 dateTime。
-+        // 之前失败的两版都带了 dateTime 字符串（dd:MM:yyyy / dd.MM.yyyy），很可能就是它解析失败。
-+        return .millisecondsBare
++        // v34：按车型分口径。以前这里不分车型，一律回官方三字段，
++        // 于是 24 款「完全不动仪表时间」的承诺在代码层面早就不成立，SR450X 也被牵连。
++        switch timeClass {
++        case .gen250New:
++            // 官方 Android SDK 的 0x10450 分支：只有三个字段、毫秒、不带 dateTime。
++            return .millisecondsBare
++        case .gen250Legacy24:
++            // 24 款咕咕行固件只认原包结构；原包里已是有效年份就原样回显。
++            return .echoPackage
++        case .sr450x:
++            // 450X 固件没有样本，先一个时间字段都不给，把变量压到最少。
++            return .ignore
++        }
 +    }
 +
 +    /// v25：记录本会话最后一次对时回包的口径，`close()` 时汇总输出。
