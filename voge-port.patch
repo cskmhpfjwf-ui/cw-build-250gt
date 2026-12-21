@@ -104033,7 +104033,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..3b93531 100644
+index e20cdee..9762bd1 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -104190,7 +104190,7 @@ index e20cdee..3b93531 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-20"
++    static let buildStamp = "nd-21"
 +
 +    /// 主界面可选的无极车型：一个车型 = 一个协议档 + 一组官方配色。
 +    private static let homeVehicles: [HomeVehicleOption] = [
@@ -104379,7 +104379,7 @@ index e20cdee..3b93531 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.19 · 对时回包去掉斜杠转义（修订aw）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.20 · 画布参数停止循环下发（修订ax）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -104851,7 +104851,7 @@ index e20cdee..3b93531 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.19 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.20 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -105972,10 +105972,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..4f624f5
+index 0000000..f2d9f11
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1766 @@
+@@ -0,0 +1,1777 @@
 +import Foundation
 +
 +/// v33 修订p：仪表网段的公共存取（原来只藏在 CfmotoOutput.Session 里，private，别处拿不到）。
@@ -107163,6 +107163,17 @@ index 0000000..4f624f5
 +            if changed { self.announcedDisplaySize = size }
 +            self.condition.unlock()
 +            guard active else { return }
++            // v36：0x20020 只在握手期发 3 次，之后仅在尺寸真的变了才补发。
++            // 依据：1.18 实测「完全不回对时」时间照样归零，说明写坏时间的不是 0x10451；
++            // 而 1.18 里每 3 秒循环下发 0x20020 的行为一次没变——仪表很可能把每次「重新
++            // 声明画布 / 重进投屏态」当成一次初始化，把 RTC 一起清掉。变量压到最小先停循环。
++            let shouldSend = ticks <= 3 || changed
++            if !shouldSend {
++                if ticks == 4 {
++                    self.log("\(self.dashboard) 画布参数已连发 3 次，停止循环（v36：排查 RTC 是否被反复下发清掉；尺寸变化时仍会补发）")
++                }
++                return
++            }
 +            guard let payload = try? TailingProtocol.json([
 +                "displayRotation": Identity.displayRotation,
 +                "width": size.width,
@@ -107193,7 +107204,7 @@ index 0000000..4f624f5
 +        timers.append(timer)
 +        condition.unlock()
 +        timer.resume()
-+        log("\(dashboard) 每 3 秒下发一次画面参数（起始 \(defaultSize.width)×\(defaultSize.height)，仪表报尺寸后改用协商值）")
++        log("\(dashboard) 画面参数（0x20020）握手期连发 3 次后停止（起始 \(defaultSize.width)×\(defaultSize.height)，仪表报尺寸后改用协商值；v36 起不再每 3 秒循环）")
 +    }
 +
 +    /// 首帧看门狗：开流后 6 秒没送出第一帧，就每 2 秒申请关键帧并重发画布参数，最多 3 轮。
