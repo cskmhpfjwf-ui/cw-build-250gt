@@ -57929,7 +57929,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..15dddd4 100644
+index e20cdee..a9029f3 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -58998,17 +58998,28 @@ index e20cdee..15dddd4 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3015,23 +3727,25 @@ extension ReceiverViewController {
+@@ -2980,9 +3692,7 @@ extension ReceiverViewController {
+ 
+     fileprivate func rootSettingsPage() -> SettingsPageController {
+         page(CWL("设置")) { [unowned self] in
+-            var connection: [SettingsRow] = [
+-                .page(CWL("使用说明"), icon: ("book.fill", .systemOrange)) { [unowned self] in self.usagePage() }
+-            ]
++            var connection: [SettingsRow] = []
+             if needsNetworkDetails {
+                 connection.append(.page(CWL("Wi-Fi 与网络"), icon: ("wifi", .systemBlue), detail: { [unowned self] in
+                     self.running || self.waitingForNetwork ? nil : CWL("添加")
+@@ -3015,23 +3725,25 @@ extension ReceiverViewController {
                          case .browser: return CWL("Wi-Fi 伴音")
                          }
                      }) { [unowned self] in self.soundPage() },
 -                    .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl),
 -                    .page(CWL("车辆"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() }
-+                    .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl)
-                 ]),
+-                ]),
 -                SettingsSection("电池", [
 -                    .page("电池与 BMS", icon: ("battery.100", .systemGreen)) { [unowned self] in self.antBMS.settingsPage() }
--                ]),
++                    .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl)
+                 ]),
 -                SettingsSection(CWL("后台与画中画"), footer: CWL("锁屏前，请在 iPhone「设置 › 通用 › CarPlay › CarWithin」中打开「锁定时允许 CarPlay」。后台运行会增加耗电。画中画仅显示实时画面。离开 App 时自动开启需打开 iPhone「设置 › 通用 › 画中画」中的自动选项。"), [
 +                SettingsSection(CWL("自动与后台"), footer: CWL("两个开关都只在前台生效：iOS 不允许 App 在后台读 Wi-Fi。读名称需要定位权限。手动停止后，同一个 Wi-Fi 要重开开关或换个网络才会再触发。"), [
 +                    .control(CWL("连上 Wi-Fi 自动启动"), icon: ("wifi", .systemBlue), wifiAutoStartSwitch),
@@ -59037,7 +59048,7 @@ index e20cdee..15dddd4 100644
                      .page(CWL("诊断与实验"), icon: ("stethoscope", .systemTeal)) { [unowned self] in self.diagnosticsPage() },
                      .externalLink(CWL("反馈与建议"), icon: ("bubble.left.and.bubble.right.fill", .systemBlue)) {
                          UIApplication.shared.open(URL(string: "https://v.wjx.cn/vm/e5IX6eZ.aspx")!)
-@@ -3047,9 +3761,22 @@ extension ReceiverViewController {
+@@ -3047,9 +3759,22 @@ extension ReceiverViewController {
      fileprivate func displayPage() -> SettingsPageController {
          page(CWL("画面")) { [unowned self] in
              if let profile = outputMode.motorcycleProfile {
@@ -59063,7 +59074,7 @@ index e20cdee..15dddd4 100644
              }
              if let cfmoto = cfmotoProfile {
                  let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
-@@ -3551,6 +4278,17 @@ extension ReceiverViewController {
+@@ -3551,6 +4276,17 @@ extension ReceiverViewController {
                  guard let profile = outputMode.motorcycleProfile else { return [] }
                  var rows: [SettingsRow] = [.info(CWL("仪表画面"), profile.detail),
                      .field(CWL("仪表 IP 地址"), motorcycleAddressField, placeholder: profile.defaultAddress.isEmpty ? CWL("留空自动查找") : profile.defaultAddress), .note(motorcycleStatus)]
@@ -59081,7 +59092,7 @@ index e20cdee..15dddd4 100644
                  if profile.transport == .erya {
                      rows.append(.field(CWL("画面 TCP 端口"), eryaVideoPortField, placeholder: "11111"))
                      rows.append(.field(CWL("控制 TCP 端口"), eryaControlPortField, placeholder: "11113"))
-@@ -3886,8 +4624,8 @@ extension ReceiverViewController {
+@@ -3886,8 +4622,8 @@ extension ReceiverViewController {
      }
  
      private func experimentSections() -> [SettingsSection] {
@@ -59092,7 +59103,7 @@ index e20cdee..15dddd4 100644
          ])
          var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
-@@ -3922,8 +4660,33 @@ extension ReceiverViewController {
+@@ -3922,8 +4658,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -59127,7 +59138,7 @@ index e20cdee..15dddd4 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -3936,6 +4699,14 @@ extension ReceiverViewController {
+@@ -3936,6 +4697,14 @@ extension ReceiverViewController {
          page(CWL("关于")) { [unowned self] in
              [
                  SettingsSection([.view(self.aboutIdentityCard())]),
@@ -59142,7 +59153,7 @@ index e20cdee..15dddd4 100644
                  SettingsSection(footer: "Copyright © 2026 xmz28", self.aboutLinks())
              ]
          }
-@@ -4128,3 +4899,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -4128,3 +4897,121 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
