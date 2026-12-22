@@ -104033,7 +104033,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..8eb7045 100644
+index e20cdee..1029328 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -104190,7 +104190,7 @@ index e20cdee..8eb7045 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-25"
++    static let buildStamp = "nd-26"
 +
 +    /// 主界面可选的无极车型：一个车型 = 一个协议档 + 一组官方配色。
 +    private static let homeVehicles: [HomeVehicleOption] = [
@@ -104379,7 +104379,7 @@ index e20cdee..8eb7045 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.24 · 校时补显式时分秒（修订bb）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.25 · 校时回包回显 identifier（修订bc）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -104851,7 +104851,7 @@ index e20cdee..8eb7045 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.24 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.25 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -105972,10 +105972,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..0df439d
+index 0000000..3dd1d8e
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,1915 @@
+@@ -0,0 +1,1906 @@
 +import Foundation
 +
 +/// v33 修订p：仪表网段的公共存取（原来只藏在 CfmotoOutput.Session 里，private，别处拿不到）。
@@ -106199,7 +106199,7 @@ index 0000000..0df439d
 +    /// v39：仪表是否回过 0x10452。回包重试靠它判断「这一轮到底送到没」。
 +    private var receivedTimeReplyAck = false
 +    /// v39：本次校时回包用的是哪一版字节，重试时原样重发。
-+    private var pendingTimeReply: (command: UInt32, payload: Data)?
++    private var pendingTimeReply: (command: UInt32, identifier: UInt32, payload: Data)?
 +    /// v23：10930 被仪表主动关掉后只提示一次，之后静默慢探测，避免每 10 秒一条"会被踢投屏"的假告警。
 +    private var probeQuietLogged = false
 +    /// v33 修订p：本机不在仪表网段时跳过敲门，只提示一次。
@@ -106701,14 +106701,14 @@ index 0000000..0df439d
 +
 +        switch command {
 +        case Command.connect:
-+            try reply(socket, command)
++            try reply(socket, request)
 +
 +        case Command.clientInfo:
 +            try clientInfo(socket, request)
 +
 +        case Command.authHuid:
 +            // 仪表拿我们的公钥加密数据，手机只需要确认收到。
-+            try reply(socket, command)
++            try reply(socket, request)
 +
 +        case Command.mirrorStart:
 +            // 仪表宣告开始投屏，只记录不回。
@@ -106722,7 +106722,7 @@ index 0000000..0df439d
 +        case Command.buttonEvent:
 +            // v24：按键映射已取消（实车两轮日志证明仪表根本不发按键包）。
 +            // 只保留协议要求的 ACK，防止仪表把这条当未完成累积；不再解析、不再刷探针日志。
-+            try reply(socket, request.command, payload: Data())
++            try reply(socket, request, payload: Data())
 +
 +        case Command.queryTime:
 +            // v19：只被动应答，且应答口径按车型/用户选择走。24 款默认一个字都不给。
@@ -106743,7 +106743,7 @@ index 0000000..0df439d
 +            log("\(dashboard) ★ 仪表已确认校时回包（0x10452），时间数据已送达")
 +
 +        case 0x20000:
-+            try reply(socket, command)
++            try reply(socket, request)
 +            // 24 款实测「0x20000 一到就发 0x20020」会把 Tbox 时钟写成默认值，所以一律不立刻发。
 +            if timeClass == .sr450x {
 +                // v34：SR450X 实车顺序是 0x10011 →（约 3 秒）→ 0x20000 → SN → 出画。
@@ -106759,7 +106759,7 @@ index 0000000..0df439d
 +            }
 +
 +        case 0x30000, 0x33000, 0x34000, 0x80000:
-+            try reply(socket, command)
++            try reply(socket, request)
 +
 +        default:
 +            // 5.4：未知命令必须留 hex，否则只能看到长度（42 字节这种）根本没法对协议。
@@ -106776,7 +106776,7 @@ index 0000000..0df439d
 +                               command, Self.hexPreview(request.payload)))
 +                }
 +            }
-+            try reply(socket, command)
++            try reply(socket, request)
 +            if shown {
 +                log(String(format: "\(dashboard) 已回 ACK 0x%08x（照官方 SDK 的统一回包规则）", command))
 +            }
@@ -106834,7 +106834,7 @@ index 0000000..0df439d
 +            "appVersionFingerPrint": Identity.fingerprint,
 +            "haveSysScreenInSetting": true
 +        ]
-+        try reply(socket, request.command, payload: try TailingProtocol.json(caps))
++        try reply(socket, request, payload: try TailingProtocol.json(caps))
 +        log("\(dashboard) 已回手机能力（package=\(Identity.package)，签名 HUID=\(signedHuid.prefix(12))\(peerHuid.isEmpty ? "（占位符兜底）" : "（仪表自报）")，对端=\(target)）")
 +        startHeartbeat(on: socket)
 +        // 5.4：8.51 同款补丁。某些固件回完 0x10011 就不再发 0x20000，
@@ -106856,7 +106856,7 @@ index 0000000..0df439d
 +        let sn = object["sn"].map { "\($0)" } ?? ""
 +        let clientSet = (object["client_set"].map { "\($0)" } ?? "").replacingOccurrences(of: "?", with: "")
 +        log("\(dashboard) SN 校验：\(text)")
-+        try reply(socket, request.command, payload: Data())
++        try reply(socket, request, payload: Data())
 +        let result: [String: Any] = ["isOk": true, "errCode": 0, "errMsg": "", "id": sn, "client_set": clientSet]
 +        if skipSnAck {
 +            // v30：官方 Android 里没有 0x201C0 这条回执，实测不回也能正常投屏。
@@ -106945,7 +106945,7 @@ index 0000000..0df439d
 +        }
 +
 +        guard mode != .silent else {
-+            try broadcastControl(request.command &+ 1, payload: Data())
++            try broadcastControl(request.command &+ 1, identifier: request.identifier, payload: Data())
 +            recordTimeReply("空包 ACK")
 +            log("\(dashboard) 对时：已回空包 ACK（0x\(String(format: "%08x", request.command &+ 1))），不写仪表时间，仪表自行走时")
 +            return
@@ -107039,23 +107039,6 @@ index 0000000..0df439d
 +                "dateTime": formatter.string(from: now)
 +            ]
 +        }
-+        // v40：实车现象——时间被写成「小时 0、分秒正确」（11:47 → 00:47，12:16 → 00:16）。
-+        // 说明包送到了、也被解析了，只是「小时」这一位没进到它的时间结构里。
-+        // 那就把年月日时分秒再显式给一份，多给字段一般被忽略，只要它按其中一个取值就能补回来。
-+        if timeClass == .sr450x, mode == .millisecondsBare {
-+            var calendar = Calendar(identifier: .gregorian)
-+            calendar.timeZone = zone
-+            let comps = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: now)
-+            payload["year"] = comps.year ?? 0
-+            payload["month"] = comps.month ?? 0
-+            payload["day"] = comps.day ?? 0
-+            payload["hour"] = comps.hour ?? 0
-+            payload["minute"] = comps.minute ?? 0
-+            payload["second"] = comps.second ?? 0
-+            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-+            payload["dateTime"] = formatter.string(from: now)
-+            variantName += " + 年月日时分秒单字段"
-+        }
 +        // v35：currentTimeZone 里的 / 不能被转义成 \/ —— 日志 hex 里实锤是 5c 2f，
 +        // 嵌入式固件的手写 JSON 解析器通常不认反斜杠转义除 \" 以外的形式，会整包丢弃。
 +        let json = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -107063,7 +107046,7 @@ index 0000000..0df439d
 +        // 只有其中一条在听命令（心跳和画布参数早就是每条各发一份，注释见 broadcastControl）。
 +        // 证据：整份日志里 0x20020 有 246 条回执 0x00020021、心跳有 505 条 0x70000001，
 +        // 而 0x10451 从来没有过 0x10452 回执 —— 包里根本没送到仪表，格式再对它也不会认。
-+        sendTimeReplyWithRetry(command: request.command &+ 1, payload: json)
++        sendTimeReplyWithRetry(command: request.command &+ 1, identifier: request.identifier, payload: json)
 +        recordTimeReply("\(variantName) \(json.count) 字节")
 +        log("\(dashboard) 对时下发 0x\(String(format: "%08x", request.command &+ 1))「\(variantName)」\(String(data: json, encoding: .utf8) ?? "")")
 +        log("\(dashboard) 【对时取证】回包 hex=\(Self.hexPreview(json))")
@@ -107109,7 +107092,7 @@ index 0000000..0df439d
 +            if !bytes.isEmpty { out.replaceSubrange(16..<(16 + bytes.count), with: bytes) }
 +        }
 +        // v38：同 answerTimeRequest，回包必须每条 10922 各发一份。
-+        try broadcastControl(request.command &+ 1, payload: out)
++        try broadcastControl(request.command &+ 1, identifier: request.identifier, payload: out)
 +        recordTimeReply("原包回显 \(out.count) 字节")
 +        log("\(dashboard) 对时（原包回显）：仪表请求 \(payload.count) 字节 → 回 0x\(String(format: "%08x", request.command &+ 1)) \(out.count) 字节，\(echo ? "回显仪表自带时间 \(stamp)" : "写本机时间")")
 +        log("\(dashboard) 【对时取证】回包 hex=\(Self.hexPreview(out))")
@@ -107141,23 +107124,23 @@ index 0000000..0df439d
 +    /// 这是「有时候正好发到了仪表在听的那条」的典型特征，不是格式问题。
 +    /// 仪表同时开两条 10922 时只在自己其中一条上收命令，我们无法从 socket 顺序判断哪条是活的，
 +    /// 所以改成「没回执就重发」，用仪表自己的 0x10452 当唯一判据。
-+    private func sendTimeReplyWithRetry(command: UInt32, payload: Data) {
-+        pendingTimeReply = (command, payload)
++    private func sendTimeReplyWithRetry(command: UInt32, identifier: UInt32, payload: Data) {
++        pendingTimeReply = (command, identifier, payload)
 +        condition.lock()
 +        receivedTimeReplyAck = false
 +        let sockets = controlSockets.count
 +        condition.unlock()
-+        log("\(dashboard) 校时回包：向 \(max(sockets, 1)) 条 10922 各发一份 0x\(String(format: "%08x", command))")
-+        dispatchTimeReplyRound(command: command, payload: payload, round: 1)
++        log("\(dashboard) 校时回包：向 \(max(sockets, 1)) 条 10922 各发一份 0x\(String(format: "%08x", command))（回显 identifier=\(identifier)）")
++        dispatchTimeReplyRound(command: command, identifier: identifier, payload: payload, round: 1)
 +    }
 +
-+    private func dispatchTimeReplyRound(command: UInt32, payload: Data, round: Int) {
++    private func dispatchTimeReplyRound(command: UInt32, identifier: UInt32, payload: Data, round: Int) {
 +        condition.lock()
 +        let closedNow = closed
 +        condition.unlock()
 +        guard !closedNow else { return }
 +        do {
-+            try broadcastControl(command, payload: payload)
++            try broadcastControl(command, identifier: identifier, payload: payload)
 +        } catch {
 +            log("\(dashboard) 校时回包第 \(round) 轮发送失败：\(error.localizedDescription)")
 +        }
@@ -107178,7 +107161,7 @@ index 0000000..0df439d
 +            }
 +            guard !liveClosed else { return }
 +            self.log("\(self.dashboard) 校时回包第 \(round) 轮 \(wait) 秒内无回执，重发第 \(round + 1) 轮（当前 \(live) 条 10922）")
-+            self.dispatchTimeReplyRound(command: command, payload: payload, round: round + 1)
++            self.dispatchTimeReplyRound(command: command, identifier: identifier, payload: payload, round: round + 1)
 +        }
 +    }
 +
@@ -107244,6 +107227,14 @@ index 0000000..0df439d
 +        try socket.write(TailingProtocol.control(command &+ 1, payload: payload))
 +    }
 +
++    /// v41：回包必须把请求头第 4 个字段（identifier）原样回显。
++    /// 上游 TailingProtocol.readControl 的注释写得很明确：「iOS 样本第 4 字段存在非零值；
++    /// 保存并在回复时回显，不将其强制视为零」。我们从 1.0 到 1.24 所有回包都写死 identifier=0，
++    /// 这是与上游唯一还没对齐的差异，也是仪表一直不认 0x10451 的最大嫌疑。
++    private func reply(_ socket: TailingSocket, _ request: TailingProtocol.Control, payload: Data = Data()) throws {
++        try socket.write(TailingProtocol.control(request.command &+ 1, identifier: request.identifier, payload: payload))
++    }
++
 +    // MARK: - 定时下发
 +
 +    /// 每 3 秒下发的画布参数（0x20020）。
@@ -107253,7 +107244,7 @@ index 0000000..0df439d
 +    /// 5.4：保证 0x20020 定时器只启动一次。谁先到（仪表的 0x20000 或握手后的主动补发）谁生效。
 +    /// v22：仪表同时开两条 10922 时，关键下行（心跳、画布参数）往每条各发一份——
 +    /// 它到底在自己哪一条上收命令不确定，发一份到错的通道就等于没发。
-+    private func broadcastControl(_ command: UInt32, payload: Data) throws {
++    private func broadcastControl(_ command: UInt32, identifier: UInt32 = 0, payload: Data) throws {
 +        condition.lock()
 +        let sockets = controlSockets.isEmpty ? (controlSocket.map { [$0] } ?? []) : controlSockets
 +        condition.unlock()
@@ -107262,7 +107253,7 @@ index 0000000..0df439d
 +        var sent = 0
 +        for target in sockets {
 +            do {
-+                try target.write(TailingProtocol.control(command, payload: payload))
++                try target.write(TailingProtocol.control(command, identifier: identifier, payload: payload))
 +                sent += 1
 +            } catch {
 +                lastError = error
