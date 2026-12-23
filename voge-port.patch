@@ -104033,7 +104033,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..add58c0 100644
+index e20cdee..db5c160 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -104190,7 +104190,7 @@ index e20cdee..add58c0 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-27"
++    static let buildStamp = "nd-28"
 +
 +    /// 主界面可选的无极车型：一个车型 = 一个协议档 + 一组官方配色。
 +    private static let homeVehicles: [HomeVehicleOption] = [
@@ -104379,7 +104379,7 @@ index e20cdee..add58c0 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.26 · 校时命令号扫描（修订bd）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.27 · 校时扫描对齐上游口径（修订be）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -104851,7 +104851,7 @@ index e20cdee..add58c0 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.26 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.27 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -105972,10 +105972,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..b76b6e8
+index 0000000..9c3fec9
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,2039 @@
+@@ -0,0 +1,2089 @@
 +import Foundation
 +
 +/// v33 修订p：仪表网段的公共存取（原来只藏在 CfmotoOutput.Session 里，private，别处拿不到）。
@@ -106211,6 +106211,8 @@ index 0000000..b76b6e8
 +    /// v41：0x80000010 的累计计数，扫描时用它判断「这一发有没有被拒」。
 +    private var timeErrorSeq = 0
 +    private var sweepStarted = false
++    /// v42：最近一次 0x10450 请求的 identifier，扫描里用来对比「回显 / 不回显」。
++    private var lastRequestIdentifier: UInt32 = 0
 +    /// v23：10930 被仪表主动关掉后只提示一次，之后静默慢探测，避免每 10 秒一条"会被踢投屏"的假告警。
 +    private var probeQuietLogged = false
 +    /// v33 修订p：本机不在仪表网段时跳过敲门，只提示一次。
@@ -106948,6 +106950,7 @@ index 0000000..b76b6e8
 +        let requestText = String(data: request.payload, encoding: .utf8) ?? ""
 +        condition.lock()
 +        timeRequestCount += 1
++        lastRequestIdentifier = request.identifier
 +        condition.unlock()
 +        // v25：取证。0x10450 的载荷长度与原始 hex 决定后面一切判断，
 +        // 以前只打 UTF-8 原文，二进制/空包看不出结构。
@@ -107168,6 +107171,41 @@ index 0000000..b76b6e8
 +        }
 +    }
 +
++    /// 上游 PxcConnection.travelClockReply 的等价实现：45 字节定长包，
++    /// 前 16 字节头 [-2, 0, 1, 0]（int32 小端），偏移 16 起 29 字节时间串
++    /// `yyyy-MM-dd HH:mm:ss.SSS000000`。上游给「无极 DS625X」配的 qj600RS 档就是回这个。
++    private static func travelClockPayload(requestPayload: Data, now: Date) -> Data {
++        let length = max(45, requestPayload.count)
++        var out = Data(repeating: 0, count: length)
++        let copyLength = min(requestPayload.count, length)
++        if copyLength > 0 { out.replaceSubrange(0..<copyLength, with: requestPayload.prefix(copyLength)) }
++        if requestPayload.count < 16 {
++            var head = Data()
++            head.appendLE(Int32(-2)); head.appendLE(Int32(0))
++            head.appendLE(Int32(1)); head.appendLE(Int32(0))
++            out.replaceSubrange(0..<16, with: head)
++        }
++        var stamp = ""
++        if requestPayload.count >= 16 {
++            let end = min(requestPayload.count, 16 + 29)
++            stamp = String(decoding: requestPayload[16..<end], as: UTF8.self)
++                .trimmingCharacters(in: CharacterSet(charactersIn: "\0 "))
++        }
++        let year = Int(stamp.prefix(4)) ?? 0
++        let echo = requestPayload.count >= 16 && !stamp.isEmpty && !(1969...1971).contains(year)
++        if !echo {
++            let formatter = DateFormatter()
++            formatter.locale = Locale(identifier: "en_US_POSIX")
++            formatter.timeZone = TimeZone.current
++            formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
++            let milliseconds = Int((now.timeIntervalSince1970 * 1000).truncatingRemainder(dividingBy: 1000))
++            let text = formatter.string(from: now) + String(format: ".%03d000000", milliseconds)
++            let bytes = Array(text.utf8).prefix(29)
++            if !bytes.isEmpty { out.replaceSubrange(16..<(16 + bytes.count), with: bytes) }
++        }
++        return out
++    }
++
 +    private func sendSweepCandidate(_ index: Int) {
 +        let now = Date()
 +        let zone = TimeZone.current
@@ -107183,34 +107221,46 @@ index 0000000..b76b6e8
 +        formatter.locale = Locale(identifier: "en_US_POSIX")
 +        formatter.timeZone = zone
 +        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
++        let threeFields: [String: Any] = [
++            "time": milliseconds,
++            "currentTime": milliseconds + offset * 1000,
++            "currentTimeZone": zone.identifier
++        ]
 +
 +        var command: UInt32 = 0x10451
++        var identifier: UInt32 = 0
 +        var name = ""
 +        var payload = Data()
 +        switch index {
 +        case 0:
-+            name = "空包 0x10451"
++            name = "上游 travelClockReply 45 字节（DS625X 口径）"
++            payload = Self.travelClockPayload(requestPayload: Data(), now: now)
 +        case 1:
-+            name = "0x10451 三字段 JSON（现状）"
-+            payload = (try? TailingProtocol.json(["time": milliseconds, "currentTime": milliseconds + offset * 1000, "currentTimeZone": zone.identifier])) ?? Data()
++            name = "上游 travelClockReply 45 字节 + identifier 回显"
++            identifier = lastRequestIdentifier
++            payload = Self.travelClockPayload(requestPayload: Data(), now: now)
 +        case 2:
-+            name = "回 0x10450 三字段 JSON"
-+            command = 0x10450
-+            payload = (try? TailingProtocol.json(["time": milliseconds, "currentTime": milliseconds + offset * 1000, "currentTimeZone": zone.identifier])) ?? Data()
++            name = "250RR 口径四字段 JSON 点分 + identifier 回显"
++            identifier = lastRequestIdentifier
++            formatter.dateFormat = "dd.MM.yyyy HH:mm:ss:SSS"
++            var object = threeFields
++            object["dateTime"] = formatter.string(from: now)
++            payload = (try? TailingProtocol.json(object)) ?? Data()
 +        case 3:
-+            name = "回 0x10453 三字段 JSON"
-+            command = 0x10453
-+            payload = (try? TailingProtocol.json(["time": milliseconds, "currentTime": milliseconds + offset * 1000, "currentTimeZone": zone.identifier])) ?? Data()
++            name = "三字段 JSON（现状）"
++            payload = (try? TailingProtocol.json(threeFields)) ?? Data()
 +        case 4:
-+            name = "回 0x10452 三字段 JSON"
-+            command = 0x10452
-+            payload = (try? TailingProtocol.json(["time": milliseconds, "currentTime": milliseconds + offset * 1000, "currentTimeZone": zone.identifier])) ?? Data()
++            name = "三字段 + dateTime 点分"
++            formatter.dateFormat = "dd.MM.yyyy HH:mm:ss:SSS"
++            var object = threeFields
++            object["dateTime"] = formatter.string(from: now)
++            payload = (try? TailingProtocol.json(object)) ?? Data()
 +        case 5:
-+            name = "只给 time"
-+            payload = (try? TailingProtocol.json(["time": milliseconds])) ?? Data()
++            name = "空包 0x10451"
 +        case 6:
-+            name = "currentTime + 时区"
-+            payload = (try? TailingProtocol.json(["currentTime": milliseconds + offset * 1000, "currentTimeZone": zone.identifier])) ?? Data()
++            name = "回 0x10450 + 45 字节二进制"
++            command = 0x10450
++            payload = Self.travelClockPayload(requestPayload: Data(), now: now)
 +        case 7:
 +            name = "int64 毫秒（8 字节二进制）"
 +            payload.appendLE(milliseconds)
@@ -107234,8 +107284,8 @@ index 0000000..b76b6e8
 +        let seq = timeErrorSeq
 +        condition.unlock()
 +        do {
-+            try broadcastControl(command, payload: payload)
-+            log("\(dashboard) 【校时扫描 \(index + 1)/12】发 0x\(String(format: "%08x", command))「\(name)」\(payload.count) 字节")
++            try broadcastControl(command, identifier: identifier, payload: payload)
++            log("\(dashboard) 【校时扫描 \(index + 1)/12】发 0x\(String(format: "%08x", command))「\(name)」\(payload.count) 字节 identifier=\(identifier)")
 +        } catch {
 +            log("\(dashboard) 【校时扫描 \(index + 1)/12】发送失败：\(error.localizedDescription)")
 +            return
