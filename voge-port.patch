@@ -102531,10 +102531,10 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 69a1d99..0b371e9 100644
+index 69a1d99..92d9f78 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
-@@ -19,14 +19,13 @@ struct CfmotoProfile: Equatable {
+@@ -19,11 +19,17 @@ struct CfmotoProfile: Equatable {
      let label: String
  
      var discoversEasyConn = false
@@ -102545,17 +102545,15 @@ index 69a1d99..0b371e9 100644
 +    /// v34：auto 对时模式下按车型取默认口径（250GT 25/26 / 24 款 / SR450X 三套）。
 +    var vogeTimeClass: VogeTimeSyncClass = .gen250New
      var pxcVariant: PxcConnection.Variant = .standard
--    var acknowledgesChannelAuth = false
--    var acknowledgesInstrumentLog = false
--    var requiresFreshVideoAfterCodecFailure = false
++    /// 与上游 1.2.2 对齐的 EasyConn 细节开关（本引擎只在通用 EasyConn 分支用到）。
+     var acknowledgesChannelAuth = false
+     var acknowledgesInstrumentLog = false
+     var requiresFreshVideoAfterCodecFailure = false
 -    /// 覆盖探测/身份回包里的 packageName（部分亿连车机只认特定包名）。
--    var packageOverride: String? = nil
--    var usesAdvancedEasyConnProfile = false
--    var overridesLegacyCaptureSize = false
- 
-     static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
-     static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "春风 6.2 寸")
-@@ -38,8 +37,11 @@ struct CfmotoProfile: Equatable {
+     var packageOverride: String? = nil
+     var usesAdvancedEasyConnProfile = false
+     var overridesLegacyCaptureSize = false
+@@ -38,8 +44,11 @@ struct CfmotoProfile: Equatable {
  
      /// 极核 AE2 逻辑：只保证偶数，不按 16 对齐。
      /// 800×386 → 800×386，1024×515 → 1024×516。
@@ -102567,7 +102565,7 @@ index 69a1d99..0b371e9 100644
  
      /// 极核码率公式：2.5 Mbit/s @25 FPS，按协商帧率线性换算。
      static func bitrate(for fps: Int) -> Int { 2_500_000 * max(1, fps) / 25 }
-@@ -51,6 +53,9 @@ struct CfmotoProfile: Equatable {
+@@ -51,6 +60,9 @@ struct CfmotoProfile: Equatable {
  final class CfmotoOutput {
      private let queue: DispatchQueue
      private var session: Session?
@@ -102577,7 +102575,7 @@ index 69a1d99..0b371e9 100644
  
      init(name: String = "cfmoto") {
          queue = DispatchQueue(label: "CarWithin.\(name)", qos: .userInitiated)
-@@ -61,16 +66,17 @@ final class CfmotoOutput {
+@@ -61,16 +73,17 @@ final class CfmotoOutput {
      func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
                 onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                 requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
@@ -102602,7 +102600,7 @@ index 69a1d99..0b371e9 100644
          session = next
          next.start()
      }
-@@ -80,9 +86,16 @@ final class CfmotoOutput {
+@@ -80,9 +93,16 @@ final class CfmotoOutput {
          session?.append(data, keyframe: keyframe)
      }
  
@@ -102621,7 +102619,7 @@ index 69a1d99..0b371e9 100644
      }
  
      func stop() {
-@@ -99,10 +112,28 @@ final class CfmotoOutput {
+@@ -99,10 +119,28 @@ final class CfmotoOutput {
          let onLog: (String) -> Void
          let requestKeyframe: () -> Void
          let onGiveUp: (() -> Void)?
@@ -102654,7 +102652,7 @@ index 69a1d99..0b371e9 100644
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -122,95 +153,133 @@ final class CfmotoOutput {
+@@ -122,95 +160,133 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -102840,7 +102838,7 @@ index 69a1d99..0b371e9 100644
                          guard let current = PxcConnection.ns150laRetryAddress(
                              initial: localAddress, current: ReceiverConfiguration.wifiIPv4Address()) else {
                              report("等待重新连接仪表 Wi-Fi…")
-@@ -219,115 +288,155 @@ final class CfmotoOutput {
+@@ -219,115 +295,155 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -103080,7 +103078,7 @@ index 69a1d99..0b371e9 100644
                              }
                              guard let result else {
                                  if respondsToEveryPull { try conn.sendEmptyFrame(); continue }
-@@ -337,34 +446,25 @@ final class CfmotoOutput {
+@@ -337,34 +453,25 @@ final class CfmotoOutput {
                                      try conn.checkHealth()
                                      Thread.sleep(forTimeInterval: 0.05)
                                      recovered = queue.sync {
@@ -103120,7 +103118,7 @@ index 69a1d99..0b371e9 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -372,11 +472,54 @@ final class CfmotoOutput {
+@@ -372,11 +479,54 @@ final class CfmotoOutput {
                              if disconnectedSince == nil { disconnectedSince = now }
                              clearConnection(conn)
                              conn.close()
@@ -103179,7 +103177,7 @@ index 69a1d99..0b371e9 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -390,164 +533,33 @@ final class CfmotoOutput {
+@@ -390,164 +540,33 @@ final class CfmotoOutput {
              }
          }
  
@@ -103364,7 +103362,7 @@ index 69a1d99..0b371e9 100644
  
          private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
              guard now - since >= 180 else { return false }
-@@ -557,29 +569,8 @@ final class CfmotoOutput {
+@@ -557,29 +576,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -103396,7 +103394,7 @@ index 69a1d99..0b371e9 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -589,14 +580,14 @@ final class CfmotoOutput {
+@@ -589,14 +587,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -103413,7 +103411,7 @@ index 69a1d99..0b371e9 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -614,7 +605,7 @@ final class CfmotoOutput {
+@@ -614,7 +612,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -103422,7 +103420,7 @@ index 69a1d99..0b371e9 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -623,6 +614,78 @@ final class CfmotoOutput {
+@@ -623,6 +621,78 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -103501,7 +103499,7 @@ index 69a1d99..0b371e9 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -639,7 +702,41 @@ final class CfmotoOutput {
+@@ -639,7 +709,41 @@ final class CfmotoOutput {
                  queued += 1
                  return (true, false)
              }
@@ -103544,7 +103542,7 @@ index 69a1d99..0b371e9 100644
              if needsKeyframe { requestKeyframe() }
              guard accepted else { return }
              queue.async { [self] in
-@@ -649,75 +746,19 @@ final class CfmotoOutput {
+@@ -649,75 +753,19 @@ final class CfmotoOutput {
              }
          }
  
@@ -103623,7 +103621,7 @@ index 69a1d99..0b371e9 100644
                              return
                          }
                          decoder?.invalidate()
-@@ -730,7 +771,6 @@ final class CfmotoOutput {
+@@ -730,7 +778,6 @@ final class CfmotoOutput {
                                  self.lock.withLock { self.decodeError = error }
                              })
                          waitingForIDR = false
@@ -103631,7 +103629,7 @@ index 69a1d99..0b371e9 100644
                      }
                      guard let decoder, !picture.isEmpty else { return }
                      try decoder.decode(AnnexB.lengthPrefixed(picture),
-@@ -741,28 +781,14 @@ final class CfmotoOutput {
+@@ -741,28 +788,14 @@ final class CfmotoOutput {
                          return (decoded, decodeError)
                      }
                      if let error { throw error }
@@ -103662,7 +103660,7 @@ index 69a1d99..0b371e9 100644
                  }
              }
          }
-@@ -771,10 +797,14 @@ final class CfmotoOutput {
+@@ -771,10 +804,14 @@ final class CfmotoOutput {
              autoreleasepool {
                  do {
                      if encoder == nil {
@@ -103680,7 +103678,7 @@ index 69a1d99..0b371e9 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -799,28 +829,27 @@ final class CfmotoOutput {
+@@ -799,28 +836,27 @@ final class CfmotoOutput {
                      encoder = nil
                      lastKeyframe = -.infinity
                      lock.withLock { encoded = nil }
@@ -103722,7 +103720,7 @@ index 69a1d99..0b371e9 100644
              let buffer: CVPixelBuffer
              if let existing = scaledBuffer, scaledBufferSize == (width, height) {
                  buffer = existing
-@@ -836,31 +865,53 @@ final class CfmotoOutput {
+@@ -836,31 +872,53 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -104045,7 +104043,7 @@ index 0000000..1509a3b
 +    }
 +}
 diff --git a/App/MotorcycleProfile.swift b/App/MotorcycleProfile.swift
-index ee177c4..3d3963d 100644
+index ee177c4..28827e7 100644
 --- a/App/MotorcycleProfile.swift
 +++ b/App/MotorcycleProfile.swift
 @@ -14,6 +14,12 @@ enum MotorcycleProfile: String, CaseIterable {
@@ -104128,20 +104126,16 @@ index ee177c4..3d3963d 100644
          if motoplayInitialCanvas != nil {
              return CWL("停车后打开仪表的 MotoPlay 手机互联页面，让 iPhone 加入仪表提供的 Wi-Fi，结束官方 App 的投屏，再启动 CarPlay。使用 iPhone 操作，声音走 iPhone 或蓝牙。仅测试仪表热点版本，仪表触控和车把键仍待验证。")
          }
-@@ -204,10 +225,28 @@ enum MotorcycleProfile: String, CaseIterable {
-         if self == .kove450RRManIsland2 {
-             return CWL("请停车并退出凯越官方 App，加入仪表 Wi-Fi，在仪表打开互联页面后启动 CarPlay。默认 IP 为 192.168.13.1，视频端口为 11111，控制端口为 11113。请使用 iPhone 操作，声音由 iPhone 或蓝牙设备输出。仪表连接中断时请稍候，自动恢复失败后请重新启动 CarPlay。")
+@@ -208,6 +229,24 @@ enum MotorcycleProfile: String, CaseIterable {
+             return CWL("在仪表的手机互联页面选择苹果模式。在 iPhone「设置 → 无线局域网」加入仪表显示的 Wi-Fi，然后发送测试图案，或启动本机 CarPlay。仪表 IP 可留空自动查找。声音走 iPhone 或蓝牙。")
          }
+         var text = self == .shouqu ? CWL("首驱 480×208 已收到实车投屏成功反馈。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。") : CWL("此车型尚未通过 CarWithin 实车验证。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。")
 +        if self == .vogeDS625X || self == .voge250GT || self == .vogeSR450X {
 +            text += "\n" + CWL("无极 7 寸仪表（10922 控制 / 10921 辅助 / 10920 图像）。三步：① iPhone 先连仪表热点（VOGE-…）；② 仪表停在「手机互联」页；③ 回来启动 CarPlay。面板尺寸与码率以仪表 0x0010 上报为准，不用手填；IP 留空按本机网段 .1 推断。")
 +        }
 +        if self == .voge250GT24 {
 +            text += "\n" + CWL("24 款 SR250GT（7 寸 800×480）：唤醒后仪表走旧 RV 通道，反向连手机 10711（控制）/10710（数据），视频帧仍按 4 字节长度前缀推送。流程同上；若日志里 10711/10710 一直无回连，导出诊断日志反馈。")
 +        }
-         if self == .voge250RR {
-             return CWL("在仪表的手机互联页面选择苹果模式。在 iPhone「设置 → 无线局域网」加入仪表显示的 Wi-Fi，然后发送测试图案，或启动本机 CarPlay。仪表 IP 可留空自动查找。声音走 iPhone 或蓝牙。")
-         }
-         var text = self == .shouqu ? CWL("首驱 480×208 已收到实车投屏成功反馈。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。") : CWL("此车型尚未通过 CarWithin 实车验证。先让 iPhone 加入仪表 Wi-Fi，启动仪表互联页面，再在这里启动 CarPlay。声音沿用 iPhone 或蓝牙。")
 +        if self == .vogeDS625X {
 +            text += "\n" + CWL("协议取自极享（carbit-probe）在 DS625X 实车跑通的那一套，已移植到 VogeConnection。三步：① 确认仪表自己也广播普通 Wi-Fi 热点（iOS 没有 Wi-Fi Direct，只能是 AP）→ iPhone 在系统设置里连上；② 仪表打开「手机互联」页面；③ 回来启动 CarPlay。App 只监听 10922/10921/10920，由仪表主动回连；IP 留空按本机网段 .1 推断。HUID 优先用仪表 0x10010 自报的值签名，仪表不报时才退回占位符；日志会标明“仪表自报/占位符兜底”，出现 AUTH_FAIL 时先看这一行。")
 +        }
@@ -104219,7 +104213,7 @@ index ee177c4..3d3963d 100644
                           label: title, discoversEasyConn: true, pxcVariant: .qj600RS)
          case .cfmoto500SR:
 diff --git a/App/NativeReceiver.swift b/App/NativeReceiver.swift
-index 6b8b2d1..4f8b0c0 100644
+index 6b8b2d1..7f07c03 100644
 --- a/App/NativeReceiver.swift
 +++ b/App/NativeReceiver.swift
 @@ -1,9 +1,6 @@
@@ -104541,7 +104535,7 @@ index 6b8b2d1..4f8b0c0 100644
              self.videoOutput.onStruggling = { [weak self] peer, reason in DispatchQueue.main.async { self?.onBrowserStruggling?(peer, reason) } }
              if let target = configuration.zeehoAddress {
                  let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
-@@ -319,38 +147,31 @@ final class NativeReceiver {
+@@ -319,7 +147,6 @@ final class NativeReceiver {
                      model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                      width: configuration.width, height: configuration.height, rotation: 1)
                  if configuration.zeehoProfile == .zeeho62 {
@@ -104549,13 +104543,13 @@ index 6b8b2d1..4f8b0c0 100644
                      let legacyPhone = Zeeho62Legacy.TailingPhoneInfo(package: phone.package, versionCode: phone.versionCode,
                          model: phone.model, systemVersion: phone.systemVersion, width: phone.width, height: phone.height, rotation: phone.rotation)
                      self.zeeho62.start(localAddress: configuration.address,
-                         targetAddress: configuration.zeehoAutomaticAddress ? "" : target, phone: legacyPhone,
+@@ -327,30 +154,25 @@ final class NativeReceiver {
                          onState: { [weak self] in self?.onZeehoState?($0) },
                          onLog: { [weak self] in self?.log($0) },
--                        requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核 6.2 寸解码恢复") },
+                         requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核 6.2 寸解码恢复") },
 -                        onReconnected: { [weak self] address in self?.watchVideoAfterReconnect(.zeeho62, address: address, run: run) },
 -                        onGiveUp: { [weak self] in self?.expireInstrumentRecovery(.zeeho62, run: run) })
-+                        requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核 6.2 寸解码恢复") })
++                        onConnectionChanged: { _ in })
                  } else {
                      self.zeeho.start(localAddress: configuration.address,
                          targetAddress: configuration.zeehoAutomaticAddress ? "" : target,
@@ -104582,7 +104576,7 @@ index 6b8b2d1..4f8b0c0 100644
                  let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                      versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                      model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-@@ -359,76 +180,37 @@ final class NativeReceiver {
+@@ -359,76 +181,37 @@ final class NativeReceiver {
                               onState: { [weak self] in self?.onCfmotoState?($0) },
                               onLog: { [weak self] in self?.log($0) },
                               requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "春风解码恢复") },
@@ -104676,7 +104670,7 @@ index 6b8b2d1..4f8b0c0 100644
                  } else {
                      let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                      self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
-@@ -437,34 +219,11 @@ final class NativeReceiver {
+@@ -437,34 +220,11 @@ final class NativeReceiver {
                          onState: state, onLog: log, requestKeyframe: keyframe)
                  }
              }
@@ -104712,7 +104706,7 @@ index 6b8b2d1..4f8b0c0 100644
              }
              if let target = configuration.tailingAddress {
                  self.tailing.onLog = { [weak self] in self?.log($0) }
-@@ -493,43 +252,6 @@ final class NativeReceiver {
+@@ -493,43 +253,6 @@ final class NativeReceiver {
                  self.carLife.start(targetAddress: configuration.carLifeAddress, width: configuration.width,
                                     height: configuration.height, fps: configuration.maxFPS)
              }
@@ -104756,7 +104750,7 @@ index 6b8b2d1..4f8b0c0 100644
              if let address = configuration.carLinkRelayAddress {
                  self.carLink.onState = { [weak self] status in
                      self?.log(status)
-@@ -544,7 +266,7 @@ final class NativeReceiver {
+@@ -544,7 +267,7 @@ final class NativeReceiver {
                  self.videoOutput.start(port: port, securePort: configuration.secureVideoOutputPort,
                                         width: configuration.width, height: configuration.height, fps: configuration.maxFPS,
                                         performance: configuration.browserPerformance, showTouches: configuration.showTouches,
@@ -104765,7 +104759,7 @@ index 6b8b2d1..4f8b0c0 100644
                                         airPlayStreamID: configuration.airPlayStreamID, airPlayAddress: configuration.address)
              }
              do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
-@@ -563,14 +285,6 @@ final class NativeReceiver {
+@@ -563,14 +286,6 @@ final class NativeReceiver {
              self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: listening)
          }
      }
@@ -104780,7 +104774,7 @@ index 6b8b2d1..4f8b0c0 100644
      private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
          let generation = self.generation
          do {
-@@ -609,12 +323,7 @@ final class NativeReceiver {
+@@ -609,12 +324,7 @@ final class NativeReceiver {
                          self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                          candidate.cancel(); self.listener = nil
                          self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
@@ -104794,7 +104788,7 @@ index 6b8b2d1..4f8b0c0 100644
                  default: break
                  }
              }
-@@ -627,18 +336,13 @@ final class NativeReceiver {
+@@ -627,18 +337,13 @@ final class NativeReceiver {
                  if case .hostPort(let host, _) = connection.endpoint { state.peerAddress = "\(host)" }
                  connection.stateUpdateHandler = { [weak self, weak connection] update in
                      guard let self, let connection else { return }
@@ -104815,7 +104809,7 @@ index 6b8b2d1..4f8b0c0 100644
                      default: break
                      }
                  }
-@@ -652,42 +356,16 @@ final class NativeReceiver {
+@@ -652,42 +357,16 @@ final class NativeReceiver {
              } else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
          } catch { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
      }
@@ -104862,7 +104856,7 @@ index 6b8b2d1..4f8b0c0 100644
              let report = self.touchSlots.update(source: source, points: points)
              guard !report.isEmpty else { return }
              let contacts = report.map { entry in
-@@ -699,53 +377,22 @@ final class NativeReceiver {
+@@ -699,53 +378,22 @@ final class NativeReceiver {
              self.activeMedia?.touch(contacts)
          }
      }
@@ -104930,7 +104924,7 @@ index 6b8b2d1..4f8b0c0 100644
          }
      }
      /// Day/night appearance for CarPlay. Remembered across sessions and sent once the event channel is up.
-@@ -758,107 +405,102 @@ final class NativeReceiver {
+@@ -758,107 +406,102 @@ final class NativeReceiver {
      }
      /// Thread-safe entry for decoders (local display, browser viewers) that need a fresh keyframe.
      func requestKeyFrame(reason: String) {
@@ -105101,7 +105095,7 @@ index 6b8b2d1..4f8b0c0 100644
          carLink.stop()
          #if DEBUG
          diagnosticStarted = ProcessInfo.processInfo.systemUptime
-@@ -866,14 +508,13 @@ final class NativeReceiver {
+@@ -866,14 +509,13 @@ final class NativeReceiver {
          diagnosticFrames = 0; diagnosticBytes = 0; diagnosticPreviousArrival = nil
          diagnosticGap = 0; diagnosticWork = 0; diagnosticMainDelay = 0; diagnosticMainWork = 0
          #endif
@@ -105117,7 +105111,7 @@ index 6b8b2d1..4f8b0c0 100644
          var parser = RTSPParser()
          var authenticated = false
          var setup: PairSetup?
-@@ -896,7 +537,6 @@ final class NativeReceiver {
+@@ -896,7 +538,6 @@ final class NativeReceiver {
                           configuration: ReceiverConfiguration, identity: AccessoryIdentity) {
          connection.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, complete, error in
              guard let self, self.connections[id] != nil else { return }
@@ -105125,7 +105119,7 @@ index 6b8b2d1..4f8b0c0 100644
              do {
                  if let data, !data.isEmpty {
                      var input = data
-@@ -916,35 +556,16 @@ final class NativeReceiver {
+@@ -916,35 +557,16 @@ final class NativeReceiver {
                              state.cipher = ControlCipher(readKey: keys.read, writeKey: keys.write)
                              input = state.parser.takeBufferedData()
                              self.log(CWL("Pair-Verify 已通过，已启用加密控制"))
@@ -105163,7 +105157,7 @@ index 6b8b2d1..4f8b0c0 100644
      private func respond(_ request: RTSPRequest, state: SessionState, configuration: ReceiverConfiguration,
                           identity: AccessoryIdentity) throws -> RTSPResponse {
          switch (request.method, request.target.components(separatedBy: "?")[0]) {
-@@ -954,162 +575,44 @@ final class NativeReceiver {
+@@ -954,162 +576,44 @@ final class NativeReceiver {
                  throw ProtocolError.malformed(CWL("在配件会话通过验证前收到 SETUP"))
              }
              if state.media == nil {
@@ -105345,7 +105339,7 @@ index 6b8b2d1..4f8b0c0 100644
                      guard self.localVideoEnabled else { return }
                      if self.localSkipping {
                          guard keyframe, self.localInFlight < self.maximumLocalInFlight / 2 else { return }
-@@ -1141,33 +644,23 @@ final class NativeReceiver {
+@@ -1141,33 +645,23 @@ final class NativeReceiver {
                  }
                  state.media = media
              }
