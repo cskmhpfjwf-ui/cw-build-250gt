@@ -13,7 +13,7 @@ workflows:
       # 老系统上 dyld 解析不到就闪退，表现成「只能在新系统跑」。锁回 26.x。
       xcode: 26.2
       vars:
-        UPSTREAM_REF: 856a1a5b525b26794921da51444add167dba3bb7
+        UPSTREAM_REF: f48e9c40596bd741c3d15fc7e69a840c9644606e
         PATCH_URL: https://aka.doubaocdn.com/s/VRcEVTP19K
         PATCH_SHA256: 075feeba087de85fe02e00f96664b1543d0babd412ec0f5cd836acc65445b3b2
         MFI_SOURCE_IPA: https://github.com/xmz28/CarWithin/releases/download/v1.0.6/CarWithin-1.0.6-unsigned.ipa
