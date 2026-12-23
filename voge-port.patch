@@ -103795,6 +103795,32 @@ index 69a1d99..0b371e9 100644
          }
  
          private func report(_ message: String) {
+diff --git a/App/H264Surface.swift b/App/H264Surface.swift
+index 3f93be4..cab16db 100644
+--- a/App/H264Surface.swift
++++ b/App/H264Surface.swift
+@@ -26,6 +26,21 @@ final class H264Surface: UIView {
+     private var hasEnqueuedFrame = false
+     private var awaitingKeyframe = false
+     private var suspended = false
++    /// 新设计：后台且没有画中画时本机图层解不了码，挂起预览，别空转去要关键帧。
++    private var previewPaused = false
++    /// 后台且无画中画时挂起本机预览；回前台再恢复并补一个关键帧。
++    func setPreviewPaused(_ paused: Bool) {
++        guard previewPaused != paused else { return }
++        previewPaused = paused
++        if paused {
++            display.stopRequestingMediaData(); requesting = false
++            onLog?(CWL("本机预览已暂停（后台且无画中画）"))
++        } else {
++            onLog?(CWL("本机预览已恢复"))
++            if awaitingKeyframe { onKeyframeNeeded?(CWL("预览恢复，重新申请关键帧")) }
++        }
++    }
++
+     private var lastRecovery = -Double.infinity
+     private var checkingDisplaySince: TimeInterval?
+     private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
 index d71f102..78275e9 100644
 --- a/App/Info.plist
@@ -105393,7 +105419,7 @@ index 6cdd5d9..9bbd89d 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..8059d00 100644
+index 2f2605b..777f7a4 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,28 @@
@@ -106385,7 +106411,7 @@ index 2f2605b..8059d00 100644
 -                self.instrumentRecoveryDeferred = true
 -                self.log("\(instrument.name)回连后等待 App 回到前台恢复画面")
 -            }
-+        receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
++        receiver.onControlConnected = { [weak self] in self?.sameDevice.didVerifyControl() }
 +        receiver.onLinkWindow = { [weak self] fps, mbps in
 +            DispatchQueue.main.async { self?.liveWindowFps = fps; self?.liveWindowMbps = mbps }
          }
