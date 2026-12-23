@@ -8,7 +8,10 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: latest
+      # 上游发布包是 Xcode 26.3 / SDK 26.2 编出来的，装在 iOS 16 上没问题。
+      # 用 latest（27.2）编出来的包，元数据也是 minos 16.0，但会引用新一代 SwiftUI 内部符号，
+      # 老系统上 dyld 解析不到就闪退，表现成「只能在新系统跑」。锁回 26.x。
+      xcode: 26.2
       vars:
         UPSTREAM_REF: 856a1a5b525b26794921da51444add167dba3bb7
         PATCH_URL: https://aka.doubaocdn.com/s/VRcEVTP19K
@@ -67,6 +70,7 @@ workflows:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS="" \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
             DEVELOPMENT_TEAM="" \
             build > /tmp/build.log 2>&1
           STATUS=$?
