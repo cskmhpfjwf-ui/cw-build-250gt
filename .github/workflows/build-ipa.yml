@@ -14,12 +14,13 @@ on:
     paths:
       - 'voge-port.patch'
       - '.github/workflows/build-ipa.yml'
+      - 'codemagic.yaml'
   workflow_dispatch:
     inputs:
       upstream_ref:
         description: CarWithin 上游提交或分支（默认是已验证过补丁的那次提交）
         required: false
-        default: cffbf58513558f5ad3976c7497a57d0f3eab1494
+        default: f48e9c40596bd741c3d15fc7e69a840c9644606e
       patch_url:
         description: VOGE 补丁直链（仓库内没有 voge-port.patch 时才用）
         required: false
@@ -30,9 +31,12 @@ on:
         default: 7b88f0efd692e9a40438b448025f98638f12f8664b258183ec3213a7af4e230e
 
 env:
-  DEFAULT_UPSTREAM_REF: cffbf58513558f5ad3976c7497a57d0f3eab1494
+  DEFAULT_UPSTREAM_REF: f48e9c40596bd741c3d15fc7e69a840c9644606e
   DEFAULT_PATCH_URL: https://aka.doubaocdn.com/s/kwtj9TgYU7
   DEFAULT_PATCH_SHA256: 7b88f0efd692e9a40438b448025f98638f12f8664b258183ec3213a7af4e230e
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -118,12 +122,44 @@ jobs:
           zip -qry CarWithin-VOGE-unsigned.ipa Payload
           ls -lh CarWithin-VOGE-unsigned.ipa
 
+      - name: 注入 MFi 身份资源
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/mfi-source.ipa" "https://github.com/xmz28/CarWithin/releases/download/v1.0.6/CarWithin-1.0.6-unsigned.ipa"
+          rm -rf "$RUNNER_TEMP/mfi" && mkdir -p "$RUNNER_TEMP/mfi"
+          unzip -qq "$RUNNER_TEMP/mfi-source.ipa" -d "$RUNNER_TEMP/mfi"
+          SRC_APP="$RUNNER_TEMP/mfi/Payload/TDSCarKit.app"
+          for f in certificate.p7b leaf.cer private.x963; do
+            [ -f "$SRC_APP/$f" ] || { echo "上游包里没有 $f"; exit 1; }
+            cp "$SRC_APP/$f" Payload/TDSCarKit.app/
+            echo "已注入 $f"
+          done
+          rm -f CarWithin-VOGE-unsigned.ipa
+          zip -qry CarWithin-VOGE-unsigned.ipa Payload
+          shasum -a 256 CarWithin-VOGE-unsigned.ipa | tee CarWithin-VOGE-unsigned.ipa.sha256
+
       - name: 上传 IPA
         uses: actions/upload-artifact@v4
         with:
           name: CarWithin-VOGE-unsigned-ipa
-          path: CarWithin-VOGE-unsigned.ipa
+          path: |
+            CarWithin-VOGE-unsigned.ipa
+            CarWithin-VOGE-unsigned.ipa.sha256
           retention-days: 14
+
+      - name: 回传 dist 分支（免登录直链）
+        if: success()
+        run: |
+          set -euo pipefail
+          git config user.email ci@github.local
+          git config user.name github-actions
+          git checkout -q -B dist
+          mkdir -p dist
+          cp CarWithin-VOGE-unsigned.ipa dist/CarWithin-VOGE-unsigned.ipa
+          cp CarWithin-VOGE-unsigned.ipa.sha256 dist/CarWithin-VOGE-unsigned.ipa.sha256
+          git add -f dist
+          git commit -q -m "ci: 未签名 IPA $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "无变化"
+          git push -f origin dist && echo DIST_PUSH_OK
 
       - name: 失败时上传完整编译日志
         if: failure()
