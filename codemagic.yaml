@@ -75,7 +75,6 @@ workflows:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGN_ENTITLEMENTS="" \
-            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
             DEVELOPMENT_TEAM="" \
             build > /tmp/build.log 2>&1
           STATUS=$?
