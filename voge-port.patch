@@ -105426,7 +105426,7 @@ index 6cdd5d9..9bbd89d 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..777f7a4 100644
+index 2f2605b..1950bcd 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,28 @@
@@ -105804,7 +105804,7 @@ index 2f2605b..777f7a4 100644
 -    private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-32"
++    static let buildStamp = "nd-33"
 +
 +    /// 主界面可选的无极车型：一个车型 = 一个协议档 + 一组官方配色。
 +    private static let homeVehicles: [HomeVehicleOption] = [
@@ -106580,7 +106580,7 @@ index 2f2605b..777f7a4 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.31 · iOS 16 对时改用系统运行时间（上游修复）+ 镜像诊断（修订bi）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.32 · 移植到上游 1.2.2 底座（iOS 16 整链：对时+开画帧+分阶段超时）+ 无极层保留 · 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -107372,7 +107372,7 @@ index 2f2605b..777f7a4 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.31 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.32（上游 1.2.2 底座）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
      }
