@@ -104033,7 +104033,7 @@ index b1934c0..a06f225 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e20cdee..556a3f3 100644
+index e20cdee..51b189a 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -2,6 +2,7 @@ import UIKit
@@ -104190,7 +104190,7 @@ index e20cdee..556a3f3 100644
      private let keepAliveSwitch = UISwitch()
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-29"
++    static let buildStamp = "nd-30"
 +
 +    /// 主界面可选的无极车型：一个车型 = 一个协议档 + 一组官方配色。
 +    private static let homeVehicles: [HomeVehicleOption] = [
@@ -104379,7 +104379,7 @@ index e20cdee..556a3f3 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.28 · 24 款恢复 v32 时序（修订bf）· 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.29 · 24 款对时改回 45 字节二进制 + 拒收即静默（修订bg）· 打包 {1}", [ReceiverViewController.buildStamp]))
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -104851,7 +104851,7 @@ index e20cdee..556a3f3 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.28 · 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.29 · 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -105972,10 +105972,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..0567faa
+index 0000000..842a87c
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,2113 @@
+@@ -0,0 +1,2140 @@
 +import Foundation
 +
 +/// v33 修订p：仪表网段的公共存取（原来只藏在 CfmotoOutput.Session 里，private，别处拿不到）。
@@ -106208,6 +106208,8 @@ index 0000000..0567faa
 +    private var pendingTimeReply: (command: UInt32, identifier: UInt32, payload: Data)?
 +    /// v41：上一次校时相关发送的候选名与时刻，用来给 0x80000010 做归属判定。
 +    private var lastTimeReplyNote: (name: String, at: Date)?
++    /// v40：本会话里仪表已经明确拒过对时回包（0x80000010），之后一个字节都不再发。
++    private var timeReplyRefused = false
 +    /// v41：0x80000010 的累计计数，扫描时用它判断「这一发有没有被拒」。
 +    private var timeErrorSeq = 0
 +    private var sweepStarted = false
@@ -106715,6 +106717,16 @@ index 0000000..0567faa
 +            if let note {
 +                let delta = Int(Date().timeIntervalSince(note.at) * 1000)
 +                log("\(dashboard) 仪表返回错误码 0x\(String(format: "%08x", command))（距「\(note.name)」回包 \(delta) ms，判为被拒），不回包")
++                // v40：3 秒内紧跟对时回包的错误码，就是对时被拒。落闩，本会话不再碰时间。
++                if delta <= 3000, effectiveTimeSyncMode != .sweep {
++                    condition.lock()
++                    let firstRefusal = !timeReplyRefused
++                    if firstRefusal { timeReplyRefused = true }
++                    condition.unlock()
++                    if firstRefusal {
++                        log("\(dashboard) ★ 该仪表不认「\(note.name)」这条对时回包：本会话起彻底不再发对时，仪表 RTC 交给它自己走")
++                    }
++                }
 +            } else {
 +                log(String(format: "\(dashboard) 仪表返回错误码 0x%08x，不回包", command))
 +            }
@@ -106870,6 +106882,12 @@ index 0000000..0567faa
 +        ]
 +        try reply(socket, request, payload: try TailingProtocol.json(caps))
 +        log("\(dashboard) 已回手机能力（package=\(Identity.package)，签名 HUID=\(signedHuid.prefix(12))\(peerHuid.isEmpty ? "（占位符兜底）" : "（仪表自报）")，对端=\(target)）")
++        // v40：仪表自报的 HUID 里带出厂年月（实车 24 款为 042024071500）。选错档位时给出明确警告：
++        // 1.28 就是「24 款车 + 25/26 款档」把三字段 JSON 写进去，24 款固件按二进制解析，
++        // 结果日期被写成 2226 年、时分全乱。
++        if !peerHuid.isEmpty, peerHuid.contains("2024"), timeClass == .gen250New {
++            log("\(dashboard) ⚠️ 仪表自报 HUID=\(peerHuid)，看着是 2024 年批次，但当前车型档是 25/26 款：对时口径会按三字段 JSON 发过去，24 款固件会把它解析成乱值（实车出现过 2226 年）。请把车型切到「2024 款」再投")
++        }
 +        startHeartbeat(on: socket)
 +        // 5.4：8.51 同款补丁。某些固件回完 0x10011 就不再发 0x20000，
 +        // 仪表等不到 0x20020 前台状态会约 1 秒后静默断开（不报错、不发 MIRROR_START）。
@@ -106968,7 +106986,15 @@ index 0000000..0567faa
 +        condition.lock()
 +        timeRequestCount += 1
 +        lastRequestIdentifier = request.identifier
++        let refused = timeReplyRefused
 +        condition.unlock()
++        if refused {
++            // v40：这台仪表已经用 0x80000010 明确说过「不认」了，本会话继续发只会反复激它。
++            // 什么都不发，RTC 交给它自己走——这是唯一保证不改坏时间的做法。
++            recordTimeReply("本会话已被拒收，零回包")
++            log("\(dashboard) 对时：本会话仪表已拒收过对时回包（0x80000010），这一发不再发送，避免把 RTC 写坏")
++            return
++        }
 +        // v25：取证。0x10450 的载荷长度与原始 hex 决定后面一切判断，
 +        // 以前只打 UTF-8 原文，二进制/空包看不出结构。
 +        log("\(dashboard) 收到仪表校时请求 0x\(String(format: "%08x", request.command))（\(request.payload.count) 字节）策略=\(mode.title) 请求原文=\(requestText.isEmpty ? "(空)" : String(requestText.prefix(200)))")
@@ -107155,9 +107181,10 @@ index 0000000..0567faa
 +            // 官方 Android SDK 的 0x10450 分支：只有三个字段、毫秒、不带 dateTime。
 +            return .millisecondsBare
 +        case .gen250Legacy24:
-+            // v39：回到 v32 的实车结论——24 款咕咕行固件「完全静默」，一个字都不写，
-+            // 仪表 RTC 就不可能被我们改坏（v32 在 24 款上投屏与时间都正常）。
-+            return .silent
++            // v40：1.28 实车证明「空包 ACK」在 24 款上每次都被 0x80000010 拒（不支持），
++            // 说明这一档固件不认 JSON，也不需要它认——它要的是上游 travelClockReply 那条
++            // 45 字节定长二进制。默认改回原包回显口径；一旦被拒，本会话自动转零回包（见 refuseTimeReplyIfNeeded）。
++            return .echoPackage
 +        case .sr450x:
 +            // v41：1.25 实车证明仪表每收到一次 0x10451 就回一条 0x80000010（不支持），
 +            // 送达没问题，是它不认这个命令号/载荷。改成命令号扫描，用错误码当判据。
