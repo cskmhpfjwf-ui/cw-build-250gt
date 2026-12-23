@@ -5,7 +5,7 @@
 workflows:
   voge-unsigned-ipa:
     name: CarWithin + VOGE 未签名 IPA
-    instance_type: mac_mini_m4
+    instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
       # 上游发布包是 Xcode 26.3 / SDK 26.2 编出来的，装在 iOS 16 上没问题。
