@@ -102531,7 +102531,7 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 69a1d99..92d9f78 100644
+index 69a1d99..567f7ca 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,11 +19,17 @@ struct CfmotoProfile: Equatable {
@@ -103674,7 +103674,7 @@ index 69a1d99..92d9f78 100644
 +                                                  // v33 修订y：无极从 2 秒一个 IDR 放到 5 秒。
 +                                                  // 实测 IDR 单帧 86 KB，2.1 Mbit/s 的链路上要占 340 ms，
 +                                                  // 每 2 秒来一次就是帧率锯齿的直接来源；恢复靠按需关键帧（本次 706 秒里 46 次都 100 ms 内到达）。
-+                                                  keyFrameIntervalSeconds: profile.voge ? 5 : 1) { [weak self] result in
++                                                  keyframeInterval: profile.voge ? 5 : 1) { [weak self] result in
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
@@ -105382,6 +105382,19 @@ index 6b8b2d1..7f07c03 100644
              let body = try setup.handle(request.body)
              if setup.complete { log(CWL("Pair-Setup 已完成，已保存通过验证的控制端")) }
              return RTSPResponse(body: body, contentType: "application/pairing+tlv8")
+diff --git a/App/NinebotH264Encoder.swift b/App/NinebotH264Encoder.swift
+index 272ab30..a58036d 100644
+--- a/App/NinebotH264Encoder.swift
++++ b/App/NinebotH264Encoder.swift
+@@ -201,6 +201,8 @@ final class H264Encoder {
+     }
+ 
+     // The caller recreates the encoder if either live update is rejected.
++    /// 兼容我们旧调用点的名字。
++    func updateBitrate(_ bitrate: Int) { try? updateVideoRate(bitrate) }
+     func updateVideoRate(_ bitrate: Int) throws {
+         try set(kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
+         try set(kVTCompressionPropertyKey_DataRateLimits, value: [bitrate * 3 / 16, 1] as CFArray)
 diff --git a/App/ReceiverConfiguration.swift b/App/ReceiverConfiguration.swift
 index 6cdd5d9..9bbd89d 100644
 --- a/App/ReceiverConfiguration.swift
