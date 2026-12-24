@@ -1,0 +1,68 @@
+format_version: "13"
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: ios
+
+# Bitrise 出包流程：从上游 CarWithin 取源码 → 打 VOGE 补丁 → 关签名编译 → 打未签名 IPA
+# 与本仓库 .github/workflows/build-ipa.yml 逻辑一致，产物名 CarWithin-VOGE-unsigned.ipa
+
+workflows:
+  build-unsigned-ipa:
+    steps:
+      - git-clone@8: {}
+      - script@1:
+          title: 编译并打包未签名 IPA
+          inputs:
+            - content: |
+                #!/usr/bin/env bash
+                set -euo pipefail
+                UPSTREAM_REF="f48e9c40596bd741c3d15fc7e69a840c9644606e"
+                WORK="$BITRISE_SOURCE_DIR/_work"
+                rm -rf "$WORK"; mkdir -p "$WORK"
+
+                echo "=== 1/5 拉取上游 CarWithin ($UPSTREAM_REF) ==="
+                git clone --quiet https://github.com/xmz28/CarWithin.git "$WORK/upstream"
+                git -C "$WORK/upstream" checkout --quiet "$UPSTREAM_REF"
+                git -C "$WORK/upstream" log -1 --oneline
+
+                echo "=== 2/5 校验并应用 VOGE 补丁 ==="
+                PATCH="$BITRISE_SOURCE_DIR/voge-port.patch"
+                [ -f "$PATCH" ] || { echo "仓库根目录缺少 voge-port.patch"; exit 1; }
+                shasum -a 256 "$PATCH" | awk '{print "补丁 sha256 = "$1}'
+                git -C "$WORK/upstream" apply --verbose "$PATCH"
+
+                echo "=== 3/5 工具链 ==="
+                xcodebuild -version
+                sw_vers
+
+                echo "=== 4/5 编译（关闭代码签名） ==="
+                cd "$WORK/upstream"
+                xcodebuild \
+                  -project TDSCarKit.xcodeproj \
+                  -scheme TDSCarKit \
+                  -configuration Release \
+                  -sdk iphoneos \
+                  -destination 'generic/platform=iOS' \
+                  -derivedDataPath "$WORK/dd" \
+                  CODE_SIGNING_ALLOWED=NO \
+                  CODE_SIGNING_REQUIRED=NO \
+                  CODE_SIGN_IDENTITY="" \
+                  CODE_SIGN_ENTITLEMENTS="" \
+                  DEVELOPMENT_TEAM="" \
+                  build 2>&1 | tee "$WORK/build.log" | tail -60
+
+                echo "=== 5/5 打包未签名 IPA ==="
+                APP="$WORK/dd/Build/Products/Release-iphoneos/TDSCarKit.app"
+                [ -d "$APP" ] || { echo "找不到产物 $APP"; ls -R "$WORK/dd/Build/Products" || true; exit 1; }
+                OUT="$BITRISE_DEPLOY_DIR"
+                mkdir -p "$OUT"
+                rm -rf "$WORK/Payload"; mkdir -p "$WORK/Payload"
+                cp -R "$APP" "$WORK/Payload/"
+                ( cd "$WORK" && zip -qry "$OUT/CarWithin-VOGE-unsigned.ipa" Payload )
+                ls -lh "$OUT"/CarWithin-VOGE-unsigned.ipa
+                shasum -a 256 "$OUT/CarWithin-VOGE-unsigned.ipa" | tee "$OUT/CarWithin-VOGE-unsigned.ipa.sha256"
+      - deploy-to-bitrise-io@2: {}
+
+meta:
+  bitrise.io:
+    stack: osx-xcode-26.2.x
+    machine_type_uid: g2.mac.medium
