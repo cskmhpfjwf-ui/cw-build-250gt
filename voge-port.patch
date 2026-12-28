@@ -132372,7 +132372,7 @@ index ee177c4..12cab31 100644
                           label: title, discoversEasyConn: true, pxcVariant: .qj600RS)
          case .cfmoto500SR:
 diff --git a/App/NativeReceiver.swift b/App/NativeReceiver.swift
-index 6b8b2d1..7f07c03 100644
+index 6b8b2d1..b3cd507 100644
 --- a/App/NativeReceiver.swift
 +++ b/App/NativeReceiver.swift
 @@ -1,9 +1,6 @@
@@ -132441,7 +132441,7 @@ index 6b8b2d1..7f07c03 100644
  
      func setLocalVideoEnabled(_ enabled: Bool) {
          queue.async { [weak self] in
-@@ -97,221 +45,101 @@ final class NativeReceiver {
+@@ -97,221 +45,110 @@ final class NativeReceiver {
      }
      #endif
      // forceKeyFrame state: throttled sends, resent every second until a keyframe arrives.
@@ -132461,6 +132461,15 @@ index 6b8b2d1..7f07c03 100644
      private var nightMode: Bool?
      private var generation = UUID()
 -    private var usesKoveVideoLifecycle = false
++    /// v34（从上游 1.3.0/1.4.0 移植）：仪表链路监视。静止画面本身不是断链证据，
++    /// 只有新的仪表握手、网络回来、或 12 秒完全没有新画面（checkSilence）才探测一次。
++    private var instrumentMonitor: InstrumentLinkMonitor?
++    private var instrumentMonitorAddress: String?
++    private var instrumentMonitorTimer: DispatchSourceTimer?
++    /// 最近一次收到 CarPlay 视频帧的时间（投屏源还有没有在出帧，就看这个）。
++    private var lastInstrumentVideoAt: TimeInterval?
++    /// 静默探测命中的次数用来把下一次静默探测推迟 120 秒（与上游一致）。
++    private var quietRecoveryAfter: TimeInterval = 0
      private var airPlayIdentity: AirPlayCredentials?
      private let videoOutput = VideoOutputServer()
      private let carLife = CarLifeOutput()
@@ -132694,7 +132703,7 @@ index 6b8b2d1..7f07c03 100644
              self.videoOutput.onStruggling = { [weak self] peer, reason in DispatchQueue.main.async { self?.onBrowserStruggling?(peer, reason) } }
              if let target = configuration.zeehoAddress {
                  let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
-@@ -319,7 +147,6 @@ final class NativeReceiver {
+@@ -319,7 +156,6 @@ final class NativeReceiver {
                      model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                      width: configuration.width, height: configuration.height, rotation: 1)
                  if configuration.zeehoProfile == .zeeho62 {
@@ -132702,7 +132711,7 @@ index 6b8b2d1..7f07c03 100644
                      let legacyPhone = Zeeho62Legacy.TailingPhoneInfo(package: phone.package, versionCode: phone.versionCode,
                          model: phone.model, systemVersion: phone.systemVersion, width: phone.width, height: phone.height, rotation: phone.rotation)
                      self.zeeho62.start(localAddress: configuration.address,
-@@ -327,30 +154,25 @@ final class NativeReceiver {
+@@ -327,30 +163,25 @@ final class NativeReceiver {
                          onState: { [weak self] in self?.onZeehoState?($0) },
                          onLog: { [weak self] in self?.log($0) },
                          requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核 6.2 寸解码恢复") },
@@ -132735,7 +132744,7 @@ index 6b8b2d1..7f07c03 100644
                  let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                      versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                      model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-@@ -359,76 +181,37 @@ final class NativeReceiver {
+@@ -359,76 +190,37 @@ final class NativeReceiver {
                               onState: { [weak self] in self?.onCfmotoState?($0) },
                               onLog: { [weak self] in self?.log($0) },
                               requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "春风解码恢复") },
@@ -132829,10 +132838,11 @@ index 6b8b2d1..7f07c03 100644
                  } else {
                      let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                      self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
-@@ -437,34 +220,11 @@ final class NativeReceiver {
+@@ -436,35 +228,14 @@ final class NativeReceiver {
+                         eryaVideoPort: configuration.eryaVideoPort, eryaControlPort: configuration.eryaControlPort,
                          onState: state, onLog: log, requestKeyframe: keyframe)
                  }
-             }
+-            }
 -            if let profile = configuration.eylinkProfile {
 -                // 仪表 IP 默认取手机所在网段的网关（.1）：ZXMOTO 仪表热点常见 192.168.43.x，
 -                // 部分车机为 192.168.21.x。
@@ -132842,7 +132852,9 @@ index 6b8b2d1..7f07c03 100644
 -                                  onState: { [weak self] in self?.onEylinkState?($0) },
 -                                  onLog: { [weak self] in self?.log($0) },
 -                                  requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "ZXMOTO 解码恢复") })
--            }
++                // v34：无极/摩托车这条会期里挂一个 1 秒的链路监视（上游 1.3.0 的仪表回连检查）。
++                self.beginInstrumentMonitor(address: address)
+             }
              if let target = configuration.ninebotAddress {
 -                let run = self.generation
                  self.ninebot.start(localAddress: configuration.address, targetAddress: target, mode: configuration.ninebotMode,
@@ -132865,7 +132877,7 @@ index 6b8b2d1..7f07c03 100644
              }
              if let target = configuration.tailingAddress {
                  self.tailing.onLog = { [weak self] in self?.log($0) }
-@@ -493,43 +253,6 @@ final class NativeReceiver {
+@@ -493,43 +264,6 @@ final class NativeReceiver {
                  self.carLife.start(targetAddress: configuration.carLifeAddress, width: configuration.width,
                                     height: configuration.height, fps: configuration.maxFPS)
              }
@@ -132909,7 +132921,7 @@ index 6b8b2d1..7f07c03 100644
              if let address = configuration.carLinkRelayAddress {
                  self.carLink.onState = { [weak self] status in
                      self?.log(status)
-@@ -544,7 +267,7 @@ final class NativeReceiver {
+@@ -544,7 +278,7 @@ final class NativeReceiver {
                  self.videoOutput.start(port: port, securePort: configuration.secureVideoOutputPort,
                                         width: configuration.width, height: configuration.height, fps: configuration.maxFPS,
                                         performance: configuration.browserPerformance, showTouches: configuration.showTouches,
@@ -132918,7 +132930,7 @@ index 6b8b2d1..7f07c03 100644
                                         airPlayStreamID: configuration.airPlayStreamID, airPlayAddress: configuration.address)
              }
              do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
-@@ -563,14 +286,6 @@ final class NativeReceiver {
+@@ -563,14 +297,6 @@ final class NativeReceiver {
              self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: listening)
          }
      }
@@ -132933,7 +132945,7 @@ index 6b8b2d1..7f07c03 100644
      private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
          let generation = self.generation
          do {
-@@ -609,12 +324,7 @@ final class NativeReceiver {
+@@ -609,12 +335,7 @@ final class NativeReceiver {
                          self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                          candidate.cancel(); self.listener = nil
                          self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
@@ -132947,7 +132959,7 @@ index 6b8b2d1..7f07c03 100644
                  default: break
                  }
              }
-@@ -627,18 +337,13 @@ final class NativeReceiver {
+@@ -627,18 +348,13 @@ final class NativeReceiver {
                  if case .hostPort(let host, _) = connection.endpoint { state.peerAddress = "\(host)" }
                  connection.stateUpdateHandler = { [weak self, weak connection] update in
                      guard let self, let connection else { return }
@@ -132968,7 +132980,7 @@ index 6b8b2d1..7f07c03 100644
                      default: break
                      }
                  }
-@@ -652,42 +357,16 @@ final class NativeReceiver {
+@@ -652,42 +368,16 @@ final class NativeReceiver {
              } else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
          } catch { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
      }
@@ -133015,7 +133027,7 @@ index 6b8b2d1..7f07c03 100644
              let report = self.touchSlots.update(source: source, points: points)
              guard !report.isEmpty else { return }
              let contacts = report.map { entry in
-@@ -699,53 +378,22 @@ final class NativeReceiver {
+@@ -699,53 +389,22 @@ final class NativeReceiver {
              self.activeMedia?.touch(contacts)
          }
      }
@@ -133083,7 +133095,7 @@ index 6b8b2d1..7f07c03 100644
          }
      }
      /// Day/night appearance for CarPlay. Remembered across sessions and sent once the event channel is up.
-@@ -758,107 +406,102 @@ final class NativeReceiver {
+@@ -758,107 +417,155 @@ final class NativeReceiver {
      }
      /// Thread-safe entry for decoders (local display, browser viewers) that need a fresh keyframe.
      func requestKeyFrame(reason: String) {
@@ -133100,8 +133112,60 @@ index 6b8b2d1..7f07c03 100644
 +                if sent { self.requestKeyFrame(reason: "手动恢复投屏页") }
 +                completion(sent)
 +            }
++        }
++    }
++    /// v34（移植上游 1.3.0/1.4.0）：投屏会期里每 1 秒看一眼投屏源还在不在出帧。
++    /// 上游那一档 .restart 会在「请求后仍无新帧」时重启本机 CarPlay；本树没有那套接线
++    /// （onStaleInstrumentSource / instrumentVideoStale），所以这里先只做记录 + 再要一次关键帧，
++    /// 重启动作留给 1.34 整树合并时接上。
++    private func beginInstrumentMonitor(address: String) {
++        instrumentMonitorTimer?.cancel()
++        instrumentMonitor = InstrumentLinkMonitor(address: address)
++        instrumentMonitorAddress = address.isEmpty ? nil : address
++        quietRecoveryAfter = 0
++        let run = generation
++        let timer = DispatchSource.makeTimerSource(queue: queue)
++        timer.schedule(deadline: .now() + 1, repeating: 1, leeway: .milliseconds(100))
++        timer.setEventHandler { [weak self] in
++            guard let self, self.generation == run else { return }
++            self.tickInstrumentMonitor()
++        }
++        instrumentMonitorTimer = timer
++        timer.resume()
++    }
++
++    private func endInstrumentMonitor() {
++        instrumentMonitorTimer?.cancel()
++        instrumentMonitorTimer = nil
++        instrumentMonitor = nil
++        instrumentMonitorAddress = nil
++        lastInstrumentVideoAt = nil
++        quietRecoveryAfter = 0
++    }
++
++    private func tickInstrumentMonitor() {
++        guard let picture = lastInstrumentVideoAt else { return }
++        let now = ProcessInfo.processInfo.systemUptime
++        var address = ReceiverConfiguration.wifiIPv4Address()
++        if let current = address, let instrument = instrumentMonitorAddress, current != instrument,
++           !TailingDiscovery.isOnSameSubnet(localIP: current, peerIP: instrument) {
++            address = nil
++        }
++        guard let action = instrumentMonitor?.check(address: address, now: now, lastPicture: picture,
++                                                    checkSilence: now >= quietRecoveryAfter) else { return }
++        switch action {
++        case .requestPicture:
++            log("仪表链路检查：投屏源静默，请求本机 CarPlay 新画面")
++            requestKeyFrameOnQueue(reason: "仪表链路静默")
++        case .restart:
++            if instrumentMonitor?.quietProbe == true { quietRecoveryAfter = now + 120 }
++            log("仪表链路检查：请求后本机 CarPlay 仍无新帧")
++            requestKeyFrameOnQueue(reason: "仪表链路仍无新帧")
++        case .none:
++            break
          }
      }
++
      private func requestKeyFrameOnQueue(reason: String) {
 -        let now = DispatchTime.now().uptimeNanoseconds
 -        switch keyframeSchedule.request(reason: reason, nowNanoseconds: now) {
@@ -133227,6 +133291,7 @@ index 6b8b2d1..7f07c03 100644
      private func stopOnQueue() {
 -        stopBackgroundVideoMonitor()
 -        zeehoConfirmHeld = false
++        endInstrumentMonitor()
          DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
          generation = UUID(); listener?.cancel(); listener = nil
 -        receivedBrowserVideo = false
@@ -133254,7 +133319,7 @@ index 6b8b2d1..7f07c03 100644
          carLink.stop()
          #if DEBUG
          diagnosticStarted = ProcessInfo.processInfo.systemUptime
-@@ -866,14 +509,13 @@ final class NativeReceiver {
+@@ -866,14 +573,13 @@ final class NativeReceiver {
          diagnosticFrames = 0; diagnosticBytes = 0; diagnosticPreviousArrival = nil
          diagnosticGap = 0; diagnosticWork = 0; diagnosticMainDelay = 0; diagnosticMainWork = 0
          #endif
@@ -133270,7 +133335,7 @@ index 6b8b2d1..7f07c03 100644
          var parser = RTSPParser()
          var authenticated = false
          var setup: PairSetup?
-@@ -896,7 +538,6 @@ final class NativeReceiver {
+@@ -896,7 +602,6 @@ final class NativeReceiver {
                           configuration: ReceiverConfiguration, identity: AccessoryIdentity) {
          connection.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, complete, error in
              guard let self, self.connections[id] != nil else { return }
@@ -133278,7 +133343,7 @@ index 6b8b2d1..7f07c03 100644
              do {
                  if let data, !data.isEmpty {
                      var input = data
-@@ -916,35 +557,16 @@ final class NativeReceiver {
+@@ -916,35 +621,16 @@ final class NativeReceiver {
                              state.cipher = ControlCipher(readKey: keys.read, writeKey: keys.write)
                              input = state.parser.takeBufferedData()
                              self.log(CWL("Pair-Verify 已通过，已启用加密控制"))
@@ -133316,7 +133381,7 @@ index 6b8b2d1..7f07c03 100644
      private func respond(_ request: RTSPRequest, state: SessionState, configuration: ReceiverConfiguration,
                           identity: AccessoryIdentity) throws -> RTSPResponse {
          switch (request.method, request.target.components(separatedBy: "?")[0]) {
-@@ -954,162 +576,44 @@ final class NativeReceiver {
+@@ -954,162 +640,47 @@ final class NativeReceiver {
                  throw ProtocolError.malformed(CWL("在配件会话通过验证前收到 SETUP"))
              }
              if state.media == nil {
@@ -133465,10 +133530,12 @@ index 6b8b2d1..7f07c03 100644
 -                    if keyframe, !reportedProjectionVideo, let projectionVideoReady {
 -                        reportedProjectionVideo = true
 -                        DispatchQueue.main.async { projectionVideoReady() }
--                    }
++                    if keyframe { self.keyframeArrived() }
++                    if configuration.motorcycleProfile != nil || configuration.cfmotoProfile != nil {
++                        self.lastInstrumentVideoAt = ProcessInfo.processInfo.systemUptime
+                     }
 -                    if keyframe, self.koveVideoSource.currentSource == nil || self.koveVideoSource.accepts(media.videoSourceID) {
 -                        self.keyframeArrived()
-+                    if keyframe { self.keyframeArrived() }
 +                    self.videoOutput.append(data, codec: codec)
 +                    if configuration.zeehoAddress != nil {
 +                        if configuration.zeehoProfile == .zeeho62 { self.zeeho62.append(data, codec: codec, keyframe: keyframe) }
@@ -133498,7 +133565,7 @@ index 6b8b2d1..7f07c03 100644
                      guard self.localVideoEnabled else { return }
                      if self.localSkipping {
                          guard keyframe, self.localInFlight < self.maximumLocalInFlight / 2 else { return }
-@@ -1141,33 +645,23 @@ final class NativeReceiver {
+@@ -1141,33 +712,23 @@ final class NativeReceiver {
                  }
                  state.media = media
              }
@@ -141784,6 +141851,97 @@ index 0000000..8186701
 +- 未签名包在 iOS 上无法使用 CarPlay MFi 通道能力，投屏走的是原厂 WiFi 私有协议通道，与之前版本一致；
 +- iOS 16 真机验证仍待做（1.32/1.33 都还没上机）。
 \ No newline at end of file
+diff --git a/Sources/TDSCarKitCore/KeyframeRecovery.swift b/Sources/TDSCarKitCore/KeyframeRecovery.swift
+index b1e5bdb..b6426f8 100644
+--- a/Sources/TDSCarKitCore/KeyframeRecovery.swift
++++ b/Sources/TDSCarKitCore/KeyframeRecovery.swift
+@@ -204,3 +204,57 @@ struct PullStallWatchdog {
+         return Evaluation(rebuildEncoder: rebuildEncoder, requestKeyframe: shouldRefresh)
+     }
+ }
++
++/// v34（并入上游 1.3.0/1.4.0 的仪表链路监视）：跟踪一路本机投屏。
++/// 静止的地图不是丢链路的证据；只有新的仪表握手或网络回来后，才开始探测。
++/// 上游 1.4.0 在此基础上加了 checkSilence：12 秒没有新画面才探一次，且静默探测的超时放宽到 6 秒。
++struct InstrumentLinkMonitor {
++    enum Action: Equatable { case none, requestPicture, restart }
++    private var address: String?
++    private var lostAt: TimeInterval?
++    private var probeAt: TimeInterval?
++    private var expired = false
++    private(set) var quietProbe = false
++    private var lastQuietCheck = -Double.infinity
++
++    init(address: String) { self.address = address }
++
++    mutating func check(address current: String?, now: TimeInterval, lastPicture: TimeInterval?,
++                        handshake: Bool = false, checkSilence: Bool = false) -> Action {
++        guard !expired else { return .none }
++        guard let current else {
++            if lostAt == nil { lostAt = now }
++            address = nil
++            probeAt = nil
++            return .none
++        }
++        if let lostAt, now - lostAt >= 180 {
++            expired = true
++            return .none
++        }
++        let returned = address != current
++        address = current
++        lostAt = nil
++        // Never restart an initial connection that has not produced a picture.
++        guard let lastPicture else { return .none }
++        if let probeAt {
++            if lastPicture > probeAt {
++                self.probeAt = nil
++            } else if !returned {
++                // Duplicate socket notifications must not postpone the deadline.
++                guard now - probeAt >= (quietProbe ? 6 : 3) else { return .none }
++                self.probeAt = nil
++                return .restart
++            }
++        }
++        // Test missing source packets, never pixel equality. A paused picture can be legitimate.
++        let quiet = checkSilence && now - lastPicture >= 12 && now - lastQuietCheck >= 120
++        if handshake || returned || quiet {
++            quietProbe = quiet && !handshake && !returned
++            if quietProbe { lastQuietCheck = now }
++            probeAt = now
++            return .requestPicture
++        }
++        return .none
++    }
++}
+diff --git a/Sources/TDSCarKitCore/WiFiStartup.swift b/Sources/TDSCarKitCore/WiFiStartup.swift
+index 9495404..983f8e6 100644
+--- a/Sources/TDSCarKitCore/WiFiStartup.swift
++++ b/Sources/TDSCarKitCore/WiFiStartup.swift
+@@ -78,13 +78,24 @@ struct WiFiStartupStability {
+     private var address: String?
+     private var since: Double?
+     private(set) var lastChange: Double?
++    /// v34（并入上游 1.4.0）：启动那一刻就已经有地址时不需要过渡窗，
++    /// 缺地址、地址丢失或路径切换仍然要求稳定采样。
++    private var launchAddress: String?
++
++    mutating func beginObserving(_ initial: String?) {
++        launchAddress = initial
++        address = initial
++    }
+ 
+     mutating func invalidate() {
++        launchAddress = nil
+         address = nil
+         since = nil
+     }
+ 
+     mutating func stableAddress(_ address: String?, now: Double) -> String? {
++        if let launchAddress, launchAddress == address { return address }
++        launchAddress = nil
+         if self.address != address || since == nil {
+             self.address = address
+             since = now
 diff --git a/TDSCarKit.xcodeproj/project.pbxproj b/TDSCarKit.xcodeproj/project.pbxproj
 index 46f47fc..eca0cf3 100644
 --- a/TDSCarKit.xcodeproj/project.pbxproj
