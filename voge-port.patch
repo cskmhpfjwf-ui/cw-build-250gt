@@ -239047,7 +239047,7 @@ index 0000000..a6f41fb
 +}
 diff --git a/App/InstrumentThemeEditor.swift b/App/InstrumentThemeEditor.swift
 new file mode 100644
-index 0000000..77a2889
+index 0000000..9cf8d6b
 --- /dev/null
 +++ b/App/InstrumentThemeEditor.swift
 @@ -0,0 +1,642 @@
@@ -239160,7 +239160,7 @@ index 0000000..77a2889
 +                        .fill(Color.white.opacity(0.08))
 +                        .overlay(RoundedRectangle(cornerRadius: 8)
 +                            .stroke(color(theme.windowBorderHex).opacity(0.95),
-+                                    lineWidth: max(1, theme.windowBorderWidth * size.width / max(1, theme.canvasWidth))))
++                                    lineWidth: max(1, CGFloat(theme.windowBorderWidth) * size.width / max(1, CGFloat(theme.canvasWidth)))))
 +                        .overlay(Text(CWL("CarPlay 小窗")).font(.system(size: 10))
 +                            .foregroundColor(.white.opacity(0.45)))
 +                        .frame(width: win.width * size.width, height: win.height * size.height)
