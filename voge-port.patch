@@ -240086,20 +240086,21 @@ index ee177c4..12cab31 100644
                           label: title, discoversEasyConn: true, pxcVariant: .qj600RS)
          case .cfmoto500SR:
 diff --git a/App/NativeReceiver.swift b/App/NativeReceiver.swift
-index 6b8b2d1..79fae43 100644
+index 6b8b2d1..7ae55c0 100644
 --- a/App/NativeReceiver.swift
 +++ b/App/NativeReceiver.swift
-@@ -1,9 +1,6 @@
+@@ -1,9 +1,7 @@
  import Foundation
  import Network
  import CoreGraphics
 -#if SWIFT_PACKAGE
 -import TDSCarKitCore
 -#endif
++import UIKit
  
  /// All listener/session state is confined to queue. UI callbacks are always main-thread.
  final class NativeReceiver {
-@@ -17,55 +14,6 @@ final class NativeReceiver {
+@@ -17,55 +15,6 @@ final class NativeReceiver {
      private var localSkipping = false
      private let maximumLocalInFlight = 12
      private var localVideoEnabled = true
@@ -240155,7 +240156,7 @@ index 6b8b2d1..79fae43 100644
  
      func setLocalVideoEnabled(_ enabled: Bool) {
          queue.async { [weak self] in
-@@ -97,221 +45,119 @@ final class NativeReceiver {
+@@ -97,221 +46,124 @@ final class NativeReceiver {
      }
      #endif
      // forceKeyFrame state: throttled sends, resent every second until a keyframe arrives.
@@ -240283,10 +240284,15 @@ index 6b8b2d1..79fae43 100644
 +    }
 +
 +    /// 新设计 1.35 · B 档「自定义仪表」：底图 + CarPlay 小窗 + 图层。
-+    func setSkinOverlay(back: CGImage?, front: CGImage?, window: CGRect?) {
-+        motorcyclePXC.setSkinOverlay(back: back, front: front, window: window)
-+        cfmoto5.setSkinOverlay(back: back, front: front, window: window)
-+        cfmoto62.setSkinOverlay(back: back, front: front, window: window)
++    /// 1.35.9：多了小窗描边（颜色 + 参考画布像素宽度），让小窗一眼可辨。
++    func setSkinOverlay(back: CGImage?, front: CGImage?, window: CGRect?,
++                        border: UIColor? = nil, borderWidth: CGFloat = 0) {
++        motorcyclePXC.setSkinOverlay(back: back, front: front, window: window,
++                                     border: border, borderWidth: borderWidth)
++        cfmoto5.setSkinOverlay(back: back, front: front, window: window,
++                               border: border, borderWidth: borderWidth)
++        cfmoto62.setSkinOverlay(back: back, front: front, window: window,
++                                border: border, borderWidth: borderWidth)
 +    }
  
      func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
@@ -240426,7 +240432,7 @@ index 6b8b2d1..79fae43 100644
              self.videoOutput.onStruggling = { [weak self] peer, reason in DispatchQueue.main.async { self?.onBrowserStruggling?(peer, reason) } }
              if let target = configuration.zeehoAddress {
                  let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
-@@ -319,7 +165,6 @@ final class NativeReceiver {
+@@ -319,7 +171,6 @@ final class NativeReceiver {
                      model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                      width: configuration.width, height: configuration.height, rotation: 1)
                  if configuration.zeehoProfile == .zeeho62 {
@@ -240434,7 +240440,7 @@ index 6b8b2d1..79fae43 100644
                      let legacyPhone = Zeeho62Legacy.TailingPhoneInfo(package: phone.package, versionCode: phone.versionCode,
                          model: phone.model, systemVersion: phone.systemVersion, width: phone.width, height: phone.height, rotation: phone.rotation)
                      self.zeeho62.start(localAddress: configuration.address,
-@@ -327,30 +172,25 @@ final class NativeReceiver {
+@@ -327,30 +178,25 @@ final class NativeReceiver {
                          onState: { [weak self] in self?.onZeehoState?($0) },
                          onLog: { [weak self] in self?.log($0) },
                          requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核 6.2 寸解码恢复") },
@@ -240467,7 +240473,7 @@ index 6b8b2d1..79fae43 100644
                  let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                      versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                      model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-@@ -359,76 +199,37 @@ final class NativeReceiver {
+@@ -359,76 +205,37 @@ final class NativeReceiver {
                               onState: { [weak self] in self?.onCfmotoState?($0) },
                               onLog: { [weak self] in self?.log($0) },
                               requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "春风解码恢复") },
@@ -240561,7 +240567,7 @@ index 6b8b2d1..79fae43 100644
                  } else {
                      let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                      self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
-@@ -436,35 +237,14 @@ final class NativeReceiver {
+@@ -436,35 +243,14 @@ final class NativeReceiver {
                          eryaVideoPort: configuration.eryaVideoPort, eryaControlPort: configuration.eryaControlPort,
                          onState: state, onLog: log, requestKeyframe: keyframe)
                  }
@@ -240600,7 +240606,7 @@ index 6b8b2d1..79fae43 100644
              }
              if let target = configuration.tailingAddress {
                  self.tailing.onLog = { [weak self] in self?.log($0) }
-@@ -493,43 +273,6 @@ final class NativeReceiver {
+@@ -493,43 +279,6 @@ final class NativeReceiver {
                  self.carLife.start(targetAddress: configuration.carLifeAddress, width: configuration.width,
                                     height: configuration.height, fps: configuration.maxFPS)
              }
@@ -240644,7 +240650,7 @@ index 6b8b2d1..79fae43 100644
              if let address = configuration.carLinkRelayAddress {
                  self.carLink.onState = { [weak self] status in
                      self?.log(status)
-@@ -544,7 +287,7 @@ final class NativeReceiver {
+@@ -544,7 +293,7 @@ final class NativeReceiver {
                  self.videoOutput.start(port: port, securePort: configuration.secureVideoOutputPort,
                                         width: configuration.width, height: configuration.height, fps: configuration.maxFPS,
                                         performance: configuration.browserPerformance, showTouches: configuration.showTouches,
@@ -240653,7 +240659,7 @@ index 6b8b2d1..79fae43 100644
                                         airPlayStreamID: configuration.airPlayStreamID, airPlayAddress: configuration.address)
              }
              do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
-@@ -563,14 +306,6 @@ final class NativeReceiver {
+@@ -563,14 +312,6 @@ final class NativeReceiver {
              self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: listening)
          }
      }
@@ -240668,7 +240674,7 @@ index 6b8b2d1..79fae43 100644
      private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
          let generation = self.generation
          do {
-@@ -609,12 +344,7 @@ final class NativeReceiver {
+@@ -609,12 +350,7 @@ final class NativeReceiver {
                          self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                          candidate.cancel(); self.listener = nil
                          self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
@@ -240682,7 +240688,7 @@ index 6b8b2d1..79fae43 100644
                  default: break
                  }
              }
-@@ -627,18 +357,13 @@ final class NativeReceiver {
+@@ -627,18 +363,13 @@ final class NativeReceiver {
                  if case .hostPort(let host, _) = connection.endpoint { state.peerAddress = "\(host)" }
                  connection.stateUpdateHandler = { [weak self, weak connection] update in
                      guard let self, let connection else { return }
@@ -240703,7 +240709,7 @@ index 6b8b2d1..79fae43 100644
                      default: break
                      }
                  }
-@@ -652,42 +377,16 @@ final class NativeReceiver {
+@@ -652,42 +383,16 @@ final class NativeReceiver {
              } else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
          } catch { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
      }
@@ -240750,7 +240756,7 @@ index 6b8b2d1..79fae43 100644
              let report = self.touchSlots.update(source: source, points: points)
              guard !report.isEmpty else { return }
              let contacts = report.map { entry in
-@@ -699,53 +398,22 @@ final class NativeReceiver {
+@@ -699,53 +404,22 @@ final class NativeReceiver {
              self.activeMedia?.touch(contacts)
          }
      }
@@ -240818,7 +240824,7 @@ index 6b8b2d1..79fae43 100644
          }
      }
      /// Day/night appearance for CarPlay. Remembered across sessions and sent once the event channel is up.
-@@ -758,107 +426,155 @@ final class NativeReceiver {
+@@ -758,107 +432,155 @@ final class NativeReceiver {
      }
      /// Thread-safe entry for decoders (local display, browser viewers) that need a fresh keyframe.
      func requestKeyFrame(reason: String) {
@@ -241042,7 +241048,7 @@ index 6b8b2d1..79fae43 100644
          carLink.stop()
          #if DEBUG
          diagnosticStarted = ProcessInfo.processInfo.systemUptime
-@@ -866,14 +582,13 @@ final class NativeReceiver {
+@@ -866,14 +588,13 @@ final class NativeReceiver {
          diagnosticFrames = 0; diagnosticBytes = 0; diagnosticPreviousArrival = nil
          diagnosticGap = 0; diagnosticWork = 0; diagnosticMainDelay = 0; diagnosticMainWork = 0
          #endif
@@ -241058,7 +241064,7 @@ index 6b8b2d1..79fae43 100644
          var parser = RTSPParser()
          var authenticated = false
          var setup: PairSetup?
-@@ -896,7 +611,6 @@ final class NativeReceiver {
+@@ -896,7 +617,6 @@ final class NativeReceiver {
                           configuration: ReceiverConfiguration, identity: AccessoryIdentity) {
          connection.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, complete, error in
              guard let self, self.connections[id] != nil else { return }
@@ -241066,7 +241072,7 @@ index 6b8b2d1..79fae43 100644
              do {
                  if let data, !data.isEmpty {
                      var input = data
-@@ -916,35 +630,16 @@ final class NativeReceiver {
+@@ -916,35 +636,16 @@ final class NativeReceiver {
                              state.cipher = ControlCipher(readKey: keys.read, writeKey: keys.write)
                              input = state.parser.takeBufferedData()
                              self.log(CWL("Pair-Verify 已通过，已启用加密控制"))
@@ -241104,7 +241110,7 @@ index 6b8b2d1..79fae43 100644
      private func respond(_ request: RTSPRequest, state: SessionState, configuration: ReceiverConfiguration,
                           identity: AccessoryIdentity) throws -> RTSPResponse {
          switch (request.method, request.target.components(separatedBy: "?")[0]) {
-@@ -954,162 +649,47 @@ final class NativeReceiver {
+@@ -954,162 +655,47 @@ final class NativeReceiver {
                  throw ProtocolError.malformed(CWL("在配件会话通过验证前收到 SETUP"))
              }
              if state.media == nil {
@@ -241288,7 +241294,7 @@ index 6b8b2d1..79fae43 100644
                      guard self.localVideoEnabled else { return }
                      if self.localSkipping {
                          guard keyframe, self.localInFlight < self.maximumLocalInFlight / 2 else { return }
-@@ -1141,33 +721,23 @@ final class NativeReceiver {
+@@ -1141,33 +727,23 @@ final class NativeReceiver {
                  }
                  state.media = media
              }
