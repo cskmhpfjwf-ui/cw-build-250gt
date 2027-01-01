@@ -236600,7 +236600,7 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 69a1d99..f393b38 100644
+index 69a1d99..9da9e32 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,11 +19,17 @@ struct CfmotoProfile: Equatable {
@@ -237119,9 +237119,7 @@ index 69a1d99..f393b38 100644
 +                                var quick: H264EncodedFrame?
 +                                if active, let image = currentLatest() {
 +                                    quick = encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
-                                 }
--                                if !respondsToEveryPull { try conn.waitForH264Request() }
--                                nextFrame = ProcessInfo.processInfo.systemUptime + interval
++                                }
 +                                if let quick {
 +                                    do {
 +                                        try conn.sendH264(quick.data, keyframe: quick.isKeyframe)
@@ -237153,7 +237151,9 @@ index 69a1d99..f393b38 100644
 +                                    }
 +                                } else {
 +                                    Thread.sleep(forTimeInterval: 0.01)
-+                                }
+                                 }
+-                                if !respondsToEveryPull { try conn.waitForH264Request() }
+-                                nextFrame = ProcessInfo.processInfo.systemUptime + interval
 +                                continue
                              }
 +                            let ready = queue.sync { latest != nil }
@@ -237613,7 +237613,7 @@ index 69a1d99..f393b38 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -639,85 +756,73 @@ final class CfmotoOutput {
+@@ -639,85 +756,90 @@ final class CfmotoOutput {
                  queued += 1
                  return (true, false)
              }
@@ -237717,24 +237717,39 @@ index 69a1d99..f393b38 100644
 -
          private func decode(_ data: Data, keyframe: Bool) {
              autoreleasepool {
-+                // v34：开局第一个「帧」常常是个 32 字节的参数集/半帧（1.32 实车 15:40:55 就是这个），
-+                // 直接喂给 VideoToolbox 必然 -12903、丢帧，再等关键帧期间画面瞬花（最长 1 秒）。
-+                // 参数集还不完整时，非关键帧的小 AU 一律不送解码器。
-+                if !keyframe, data.count < 4_000, !parameters.isComplete {
-+                    noteGateDrop("参数集未收全且非关键帧（\(data.count) 字节）")
-+                    return
-+                }
                  do {
++                    // v35：先把参数集吃掉，再谈门禁。
++                    // 以前门禁在解析之前，CarPlay 开局那个 32 字节的「SPS+PPS 纯参数集包」被当成
++                    // 「非关键帧的小包」直接丢掉，参数集永远收不全 → 之后每一帧都被门禁拦下，
++                    // 实车表现就是「仪表拉帧了、一帧都不送」，日志只剩「参数集不完整」。
                      var picture: [Data] = []
++                    var absorbed: [String] = []
                      for unit in try AnnexB.units(in: data) {
-                         if VideoCodec.h264.parameterSet(unit) != nil {
--                            if parameters.absorb(unit) {
--                                waitingForIDR = true
+-                        if VideoCodec.h264.parameterSet(unit) != nil {
++                        if let kind = VideoCodec.h264.parameterSet(unit) {
+                             if parameters.absorb(unit) {
+                                 waitingForIDR = true
 -                                discardStaleFrame()
--                            }
-+                            if parameters.absorb(unit) { waitingForIDR = true }
++                                absorbed.append("\(String(describing: kind)) \(unit.count) 字节")
+                             }
                          } else { picture.append(unit) }
                      }
++                    if !absorbed.isEmpty {
++                        onLog("\(profile.label) 收到参数集：\(absorbed.joined(separator: " + "))｜完整=\(parameters.isComplete)")
++                    }
++                    // 兜底：Annex-B 切不开时，按 AVCC 的 4 字节长度前缀再试一遍（CarPlay 偶尔这么发）。
++                    if !parameters.isComplete, !picture.isEmpty, picture.count == 1 {
++                        absorbed = absorbLengthPrefixed(data)
++                        if !absorbed.isEmpty {
++                            picture = []
++                            onLog("\(profile.label) 参数集按 AVCC 前缀解析成功：\(absorbed.joined(separator: " + "))｜完整=\(parameters.isComplete)")
++                        }
++                    }
++                    if picture.isEmpty { return }
++                    if !keyframe, !parameters.isComplete, data.count < 4_000 {
++                        noteGateDrop("参数集未收全且非关键帧（\(data.count) 字节，头 16 字节 \(data.prefix(16).map { String(format: "%02X", $0) }.joined())）")
++                        return
++                    }
                      if waitingForIDR {
 -                        guard parameters.isComplete, keyframe, !picture.isEmpty else { return }
 -                        let now = ProcessInfo.processInfo.systemUptime
@@ -237749,7 +237764,7 @@ index 69a1d99..f393b38 100644
                              return
                          }
                          decoder?.invalidate()
-@@ -730,7 +835,6 @@ final class CfmotoOutput {
+@@ -730,7 +852,6 @@ final class CfmotoOutput {
                                  self.lock.withLock { self.decodeError = error }
                              })
                          waitingForIDR = false
@@ -237757,7 +237772,7 @@ index 69a1d99..f393b38 100644
                      }
                      guard let decoder, !picture.isEmpty else { return }
                      try decoder.decode(AnnexB.lengthPrefixed(picture),
-@@ -742,17 +846,10 @@ final class CfmotoOutput {
+@@ -742,17 +863,10 @@ final class CfmotoOutput {
                      }
                      if let error { throw error }
                      if let image {
@@ -237778,7 +237793,7 @@ index 69a1d99..f393b38 100644
                          }
                      }
                  } catch {
-@@ -760,27 +857,89 @@ final class CfmotoOutput {
+@@ -760,27 +874,109 @@ final class CfmotoOutput {
                      decoder = nil
                      lock.withLock { decoded = nil; decodeError = nil }
                      waitingForIDR = true
@@ -237790,6 +237805,25 @@ index 69a1d99..f393b38 100644
              }
          }
  
++        /// Annex-B 切不开时的兜底：按 4 字节长度前缀把 NAL 拆出来，把 SPS/PPS 收进参数集。
++        private func absorbLengthPrefixed(_ data: Data) -> [String] {
++            var result: [String] = []
++            let bytes = [UInt8](data)
++            var cursor = 0
++            while cursor + 4 <= bytes.count {
++                let length = Int(bytes[cursor]) << 24 | Int(bytes[cursor + 1]) << 16
++                    | Int(bytes[cursor + 2]) << 8 | Int(bytes[cursor + 3])
++                guard length > 0, cursor + 4 + length <= bytes.count else { break }
++                let nal = Data(bytes[(cursor + 4)..<(cursor + 4 + length)])
++                if let kind = VideoCodec.h264.parameterSet(nal), parameters.absorb(nal) {
++                    waitingForIDR = true
++                    result.append("\(String(describing: kind)) \(nal.count) 字节")
++                }
++                cursor += 4 + length
++            }
++            return result
++        }
++
 +        private func noteGateDrop(_ reason: String) {
 +            let count = lock.withLock { () -> Int in
 +                gateDrops += 1
@@ -237831,7 +237865,8 @@ index 69a1d99..f393b38 100644
 +            guard now - lastSendStallLog >= 1.5 else { return }
 +            lastSendStallLog = now
 +            let (received, ok, drops) = lock.withLock { (receivedFrames, decodeOk, gateDrops) }
-+            recoverDecoder("仪表在拉帧但 \(String(format: "%.1f", max(0, now - lastLatestAt))) 秒没有新画面"
++            let stall = lastLatestAt.isFinite ? String(format: "%.1f", max(0, now - lastLatestAt)) : "（还没出过画面）"
++            recoverDecoder("仪表在拉帧但 \(stall) 秒没有新画面"
 +                + "（已收 \(received) 帧 / 解码成功 \(ok) 帧 / 门禁丢 \(drops) 帧）")
 +        }
 +
@@ -237874,7 +237909,7 @@ index 69a1d99..f393b38 100644
                      let stamp = CMTime(seconds: now, preferredTimescale: 1_000_000)
                      try encoder.encode(try fittedImage(image), presentationTime: stamp,
                                         forceKeyframe: forceKeyframe || lastKeyframe == -.infinity)
-@@ -789,38 +948,63 @@ final class CfmotoOutput {
+@@ -789,38 +985,63 @@ final class CfmotoOutput {
                          defer { encoded = nil }
                          return encoded
                      }
@@ -237952,7 +237987,7 @@ index 69a1d99..f393b38 100644
              let buffer: CVPixelBuffer
              if let existing = scaledBuffer, scaledBufferSize == (width, height) {
                  buffer = existing
-@@ -836,31 +1020,86 @@ final class CfmotoOutput {
+@@ -836,31 +1057,86 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -238085,7 +238120,7 @@ index 3f93be4..cab16db 100644
      private var checkingDisplaySince: TimeInterval?
      private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
-index d71f102..b6ce1c2 100644
+index d71f102..4feb263 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -15,7 +15,7 @@
@@ -238093,7 +238128,7 @@ index d71f102..b6ce1c2 100644
  	<string>APPL</string>
  	<key>CFBundleShortVersionString</key>
 -	<string>1.2.2</string>
-+	<string>1.35.3</string>
++	<string>1.35.4</string>
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
@@ -238102,7 +238137,7 @@ index d71f102..b6ce1c2 100644
  	</array>
  	<key>CFBundleVersion</key>
 -	<string>30</string>
-+	<string>42</string>
++	<string>43</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -240820,7 +240855,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..63db3a5 100644
+index 2f2605b..811947a 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -242136,7 +242171,7 @@ index 2f2605b..63db3a5 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.35.3 · 上游 1.2.2 底座 · 自定义仪表（皮肤铺满 + CarPlay 小窗 + 小窗预设）+ 自动投屏/续投 + 送帧自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.35.4 · 上游 1.2.2 底座 · 自定义仪表（皮肤铺满 + CarPlay 小窗 + 小窗预设）+ 送帧自愈 + 参数集先收后放 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -243155,7 +243190,7 @@ index 2f2605b..63db3a5 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.35.3（上游 1.2.2 底座 · 自定义仪表 + 小窗预设 + 送帧自愈 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.35.4（上游 1.2.2 底座 · 自定义仪表 + 小窗预设 + 送帧自愈 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
