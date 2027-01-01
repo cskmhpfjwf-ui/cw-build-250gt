@@ -236600,10 +236600,17 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 69a1d99..e0efc35 100644
+index 69a1d99..e6d41cd 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
-@@ -19,11 +19,17 @@ struct CfmotoProfile: Equatable {
+@@ -1,5 +1,6 @@
+ import CoreImage
+ import Foundation
++import UIKit
+ import VideoToolbox
+ 
+ /// 春风仪表（HUName 形如 CFMOTO-xxxxxx）的输出规格。
+@@ -19,11 +20,17 @@ struct CfmotoProfile: Equatable {
      let label: String
  
      var discoversEasyConn = false
@@ -236622,7 +236629,7 @@ index 69a1d99..e0efc35 100644
      var packageOverride: String? = nil
      var usesAdvancedEasyConnProfile = false
      var overridesLegacyCaptureSize = false
-@@ -38,8 +44,11 @@ struct CfmotoProfile: Equatable {
+@@ -38,8 +45,11 @@ struct CfmotoProfile: Equatable {
  
      /// 极核 AE2 逻辑：只保证偶数，不按 16 对齐。
      /// 800×386 → 800×386，1024×515 → 1024×516。
@@ -236634,7 +236641,7 @@ index 69a1d99..e0efc35 100644
  
      /// 极核码率公式：2.5 Mbit/s @25 FPS，按协商帧率线性换算。
      static func bitrate(for fps: Int) -> Int { 2_500_000 * max(1, fps) / 25 }
-@@ -51,6 +60,9 @@ struct CfmotoProfile: Equatable {
+@@ -51,6 +61,9 @@ struct CfmotoProfile: Equatable {
  final class CfmotoOutput {
      private let queue: DispatchQueue
      private var session: Session?
@@ -236644,7 +236651,7 @@ index 69a1d99..e0efc35 100644
  
      init(name: String = "cfmoto") {
          queue = DispatchQueue(label: "CarWithin.\(name)", qos: .userInitiated)
-@@ -61,16 +73,17 @@ final class CfmotoOutput {
+@@ -61,16 +74,17 @@ final class CfmotoOutput {
      func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
                 onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                 requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
@@ -236669,7 +236676,7 @@ index 69a1d99..e0efc35 100644
          session = next
          next.start()
      }
-@@ -80,9 +93,24 @@ final class CfmotoOutput {
+@@ -80,9 +94,24 @@ final class CfmotoOutput {
          session?.append(data, keyframe: keyframe)
      }
  
@@ -236696,7 +236703,7 @@ index 69a1d99..e0efc35 100644
      }
  
      func stop() {
-@@ -99,10 +127,28 @@ final class CfmotoOutput {
+@@ -99,10 +128,28 @@ final class CfmotoOutput {
          let onLog: (String) -> Void
          let requestKeyframe: () -> Void
          let onGiveUp: (() -> Void)?
@@ -236729,7 +236736,7 @@ index 69a1d99..e0efc35 100644
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -122,95 +168,149 @@ final class CfmotoOutput {
+@@ -122,95 +169,149 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -236931,7 +236938,7 @@ index 69a1d99..e0efc35 100644
                          guard let current = PxcConnection.ns150laRetryAddress(
                              initial: localAddress, current: ReceiverConfiguration.wifiIPv4Address()) else {
                              report("等待重新连接仪表 Wi-Fi…")
-@@ -219,115 +319,171 @@ final class CfmotoOutput {
+@@ -219,115 +320,171 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -237185,7 +237192,7 @@ index 69a1d99..e0efc35 100644
                              }
                              guard let result else {
                                  if respondsToEveryPull { try conn.sendEmptyFrame(); continue }
-@@ -337,34 +493,25 @@ final class CfmotoOutput {
+@@ -337,34 +494,25 @@ final class CfmotoOutput {
                                      try conn.checkHealth()
                                      Thread.sleep(forTimeInterval: 0.05)
                                      recovered = queue.sync {
@@ -237225,7 +237232,7 @@ index 69a1d99..e0efc35 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -372,11 +519,54 @@ final class CfmotoOutput {
+@@ -372,11 +520,54 @@ final class CfmotoOutput {
                              if disconnectedSince == nil { disconnectedSince = now }
                              clearConnection(conn)
                              conn.close()
@@ -237284,7 +237291,7 @@ index 69a1d99..e0efc35 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -390,164 +580,33 @@ final class CfmotoOutput {
+@@ -390,164 +581,33 @@ final class CfmotoOutput {
              }
          }
  
@@ -237469,7 +237476,7 @@ index 69a1d99..e0efc35 100644
  
          private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
              guard now - since >= 180 else { return false }
-@@ -557,29 +616,8 @@ final class CfmotoOutput {
+@@ -557,29 +617,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -237501,7 +237508,7 @@ index 69a1d99..e0efc35 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -589,14 +627,14 @@ final class CfmotoOutput {
+@@ -589,14 +628,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -237518,7 +237525,7 @@ index 69a1d99..e0efc35 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -614,7 +652,7 @@ final class CfmotoOutput {
+@@ -614,7 +653,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -237527,7 +237534,7 @@ index 69a1d99..e0efc35 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -623,6 +661,95 @@ final class CfmotoOutput {
+@@ -623,6 +662,95 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -237623,7 +237630,7 @@ index 69a1d99..e0efc35 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -639,85 +766,90 @@ final class CfmotoOutput {
+@@ -639,85 +767,90 @@ final class CfmotoOutput {
                  queued += 1
                  return (true, false)
              }
@@ -237774,7 +237781,7 @@ index 69a1d99..e0efc35 100644
                              return
                          }
                          decoder?.invalidate()
-@@ -730,57 +862,142 @@ final class CfmotoOutput {
+@@ -730,57 +863,142 @@ final class CfmotoOutput {
                                  self.lock.withLock { self.decodeError = error }
                              })
                          waitingForIDR = false
@@ -237936,7 +237943,7 @@ index 69a1d99..e0efc35 100644
                      let stamp = CMTime(seconds: now, preferredTimescale: 1_000_000)
                      try encoder.encode(try fittedImage(image), presentationTime: stamp,
                                         forceKeyframe: forceKeyframe || lastKeyframe == -.infinity)
-@@ -789,38 +1006,65 @@ final class CfmotoOutput {
+@@ -789,38 +1007,65 @@ final class CfmotoOutput {
                          defer { encoded = nil }
                          return encoded
                      }
@@ -238016,7 +238023,7 @@ index 69a1d99..e0efc35 100644
              let buffer: CVPixelBuffer
              if let existing = scaledBuffer, scaledBufferSize == (width, height) {
                  buffer = existing
-@@ -836,31 +1080,128 @@ final class CfmotoOutput {
+@@ -836,31 +1081,128 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
