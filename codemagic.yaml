@@ -157,3 +157,104 @@ workflows:
     artifacts:
       - CarWithin-VOGE-unsigned.ipa
       - xcode-errors.txt
+
+  # ---------------- 1.5.0 纯投屏线（上游 1.5.0 底座，不做仪表叠图/皮肤） ----------------
+  # 只在打 v150* 标签时触发，避免和上面 1.35.0 线抢额度。
+  voge-150-unsigned-ipa:
+    name: CarWithin 1.5.0 纯投屏 未签名 IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 26.2
+      vars:
+        UPSTREAM_REF: ec05914495a841c3290c8f683fd0e2cd2661d00a
+        MFI_SOURCE_IPA: https://github.com/xmz28/CarWithin/releases/download/v1.0.6/CarWithin-1.0.6-unsigned.ipa
+
+    triggering:
+      events:
+        - tag
+      tag_patterns:
+        - pattern: v150*
+          include: true
+
+    scripts:
+      - name: 记录工具链版本
+        script: |
+          sw_vers
+          xcodebuild -version
+
+      - name: 拉上游 1.5.0 并打补丁
+        script: |
+          set -e
+          test -f voge-150.patch || { echo "仓库里没有 voge-150.patch"; exit 1; }
+          shasum -a 256 voge-150.patch
+          git clone https://github.com/xmz28/CarWithin.git upstream
+          cd upstream
+          git checkout "$UPSTREAM_REF"
+          git log -1 --oneline
+          git apply --verbose "$CM_BUILD_DIR/voge-150.patch"
+
+      - name: 编译（关闭代码签名）
+        script: |
+          cd upstream
+          set +e
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            build > /tmp/build.log 2>&1
+          STATUS=$?
+          echo "=== xcodebuild 退出码 $STATUS ==="
+          grep -nE "error:|cannot find|ambiguous|not permitted|does not exist" /tmp/build.log | head -80 > "$CM_BUILD_DIR/xcode-errors-150.txt" || true
+          tail -60 /tmp/build.log >> "$CM_BUILD_DIR/xcode-errors-150.txt"
+          cat "$CM_BUILD_DIR/xcode-errors-150.txt"
+          exit $STATUS
+
+      - name: 打包未签名 IPA + 注入 MFi
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR"
+          APP="$CM_BUILD_DIR/dd/Build/Products/Release-iphoneos/TDSCarKit.app"
+          [ -d "$APP" ] || { echo "找不到产物：$APP"; ls -R "$CM_BUILD_DIR/dd/Build/Products" || true; exit 1; }
+          rm -rf Payload CarWithin-1.5.0-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          curl -fsSL -o /tmp/mfi-source.ipa "$MFI_SOURCE_IPA"
+          rm -rf /tmp/mfi-src && mkdir -p /tmp/mfi-src
+          unzip -qq /tmp/mfi-source.ipa -d /tmp/mfi-src
+          SRC_APP="/tmp/mfi-src/Payload/TDSCarKit.app"
+          for f in certificate.p7b leaf.cer private.x963; do
+            [ -f "$SRC_APP/$f" ] || { echo "上游包里没有 $f"; exit 1; }
+            cp "$SRC_APP/$f" Payload/TDSCarKit.app/
+            echo "已注入 $f"
+          done
+          zip -qry CarWithin-1.5.0-unsigned.ipa Payload
+          unzip -l CarWithin-1.5.0-unsigned.ipa | grep -E "certificate.p7b|leaf.cer|private.x963"
+          shasum -a 256 CarWithin-1.5.0-unsigned.ipa | tee CarWithin-1.5.0-unsigned.ipa.sha256
+          ls -lh CarWithin-1.5.0-unsigned.ipa
+
+      - name: 回传产物到 dist 分支（失败不阻断）
+        script: |
+          set +e
+          cd "$CM_BUILD_DIR"
+          git config user.email ci@codemagic.local
+          git config user.name codemagic
+          if git checkout -q -B dist origin/dist 2>/dev/null || git checkout -q --orphan dist; then :; fi
+          mkdir -p dist/1.5.0
+          cp CarWithin-1.5.0-unsigned.ipa dist/1.5.0/
+          cp CarWithin-1.5.0-unsigned.ipa.sha256 dist/1.5.0/
+          git add -f dist/1.5.0
+          git commit -q -m "ci: 1.5.0 纯投屏 未签名 IPA $(date -u +%Y-%m-%dT%H:%M:%SZ)" || echo "无变化"
+          git push -f origin dist && echo "DIST_PUSH_OK" || echo "DIST_PUSH_FAILED"
+
+    artifacts:
+      - CarWithin-1.5.0-unsigned.ipa
+      - xcode-errors-150.txt
