@@ -238234,7 +238234,7 @@ index d71f102..c21a244 100644
  	<key>UISupportedInterfaceOrientations</key>
 diff --git a/App/InstrumentSmartLayout.swift b/App/InstrumentSmartLayout.swift
 new file mode 100644
-index 0000000..4d6b2a9
+index 0000000..b9d08c5
 --- /dev/null
 +++ b/App/InstrumentSmartLayout.swift
 @@ -0,0 +1,352 @@
@@ -238538,8 +238538,8 @@ index 0000000..4d6b2a9
 +            let clamped = CGRect(x: min(max(candidate.minX, zone.minX), zone.maxX - candidate.width),
 +                                 y: min(max(candidate.minY, zone.minY), zone.maxY - candidate.height),
 +                                 width: candidate.width, height: candidate.height)
-+            guard clamped.minX >= canvas.minX + 2, clamped.minY >= canvas.minY + 2,
-+                  clamped.maxX <= canvas.maxX - 2, clamped.maxY <= canvas.maxY - 2 else { continue }
++            guard clamped.minX >= 2, clamped.minY >= 2,
++                  clamped.maxX <= canvas.width - 2, clamped.maxY <= canvas.height - 2 else { continue }
 +            if blocked.contains(where: { $0.intersects(clamped) }) { continue }
 +            return clamped
 +        }
