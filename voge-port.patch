@@ -236300,7 +236300,7 @@ HcmV?d00001
 
 diff --git a/App/AutoSessionSupport.swift b/App/AutoSessionSupport.swift
 new file mode 100644
-index 0000000..bb888a9
+index 0000000..c413fd3
 --- /dev/null
 +++ b/App/AutoSessionSupport.swift
 @@ -0,0 +1,133 @@
@@ -236424,7 +236424,7 @@ index 0000000..bb888a9
 +    static func pauseIfPlaying() -> Bool {
 +        let player = MPMusicPlayerController.systemMusicPlayer
 +        switch player.playbackState {
-+        case .playing, .buffering:
++        case .playing, .seekingForward, .seekingBackward:
 +            player.pause()
 +            didPause = true
 +            return true
@@ -248920,7 +248920,7 @@ index 0000000..abcaf3d
 \ No newline at end of file
 diff --git a/App/WiFiCredentialShare.swift b/App/WiFiCredentialShare.swift
 new file mode 100644
-index 0000000..ccc5d56
+index 0000000..52f74b6
 --- /dev/null
 +++ b/App/WiFiCredentialShare.swift
 @@ -0,0 +1,249 @@
@@ -249081,15 +249081,15 @@ index 0000000..ccc5d56
 +
 +    func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
 +        guard request.characteristic.uuid == Self.payloadID else {
-+            peripheral.respond(to: request, withError: nil)
++            peripheral.respond(to: request, withResult: .success)
 +            return
 +        }
 +        guard request.offset <= advertisedPayload.count else {
-+            peripheral.respond(to: request, withError: CBATTError.invalidOffset)
++            peripheral.respond(to: request, withResult: .invalidOffset)
 +            return
 +        }
 +        request.value = advertisedPayload.subdata(in: request.offset..<advertisedPayload.count)
-+        peripheral.respond(to: request, withError: nil)
++        peripheral.respond(to: request, withResult: .success)
 +        onLog?(CWL("蓝牙分享：已有一台手机读走配置"))
 +        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.stop() }
 +    }
