@@ -236600,7 +236600,7 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 69a1d99..d0d005f 100644
+index 69a1d99..f393b38 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,11 +19,17 @@ struct CfmotoProfile: Equatable {
@@ -236727,7 +236727,7 @@ index 69a1d99..d0d005f 100644
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -122,95 +166,145 @@ final class CfmotoOutput {
+@@ -122,95 +166,149 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -236763,6 +236763,10 @@ index 69a1d99..d0d005f 100644
 +        private var lastLatestAt = -Double.infinity
 +        private var lastSendStallLog = -Double.infinity
 +        private var recoverAttempts = 0
++        /// 编码侧取证：调用次数、丢帧累计与连续丢帧。
++        private var encodeCalls = 0
++        private var encodeDrops = 0
++        private var encodeDropsStreak = 0
 +        /// 连续几次自愈都拿不到画面时，放开「参数集必须完整」这道门禁，让 VideoToolbox 自己判。
 +        private var relaxParameterGate = false
          private var lastKeyframe = -Double.infinity
@@ -236925,7 +236929,7 @@ index 69a1d99..d0d005f 100644
                          guard let current = PxcConnection.ns150laRetryAddress(
                              initial: localAddress, current: ReceiverConfiguration.wifiIPv4Address()) else {
                              report("等待重新连接仪表 Wi-Fi…")
-@@ -219,115 +313,171 @@ final class CfmotoOutput {
+@@ -219,115 +317,171 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -237115,7 +237119,9 @@ index 69a1d99..d0d005f 100644
 +                                var quick: H264EncodedFrame?
 +                                if active, let image = currentLatest() {
 +                                    quick = encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
-+                                }
+                                 }
+-                                if !respondsToEveryPull { try conn.waitForH264Request() }
+-                                nextFrame = ProcessInfo.processInfo.systemUptime + interval
 +                                if let quick {
 +                                    do {
 +                                        try conn.sendH264(quick.data, keyframe: quick.isKeyframe)
@@ -237147,9 +237153,7 @@ index 69a1d99..d0d005f 100644
 +                                    }
 +                                } else {
 +                                    Thread.sleep(forTimeInterval: 0.01)
-                                 }
--                                if !respondsToEveryPull { try conn.waitForH264Request() }
--                                nextFrame = ProcessInfo.processInfo.systemUptime + interval
++                                }
 +                                continue
                              }
 +                            let ready = queue.sync { latest != nil }
@@ -237179,7 +237183,7 @@ index 69a1d99..d0d005f 100644
                              }
                              guard let result else {
                                  if respondsToEveryPull { try conn.sendEmptyFrame(); continue }
-@@ -337,34 +487,25 @@ final class CfmotoOutput {
+@@ -337,34 +491,25 @@ final class CfmotoOutput {
                                      try conn.checkHealth()
                                      Thread.sleep(forTimeInterval: 0.05)
                                      recovered = queue.sync {
@@ -237219,7 +237223,7 @@ index 69a1d99..d0d005f 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -372,11 +513,54 @@ final class CfmotoOutput {
+@@ -372,11 +517,54 @@ final class CfmotoOutput {
                              if disconnectedSince == nil { disconnectedSince = now }
                              clearConnection(conn)
                              conn.close()
@@ -237278,7 +237282,7 @@ index 69a1d99..d0d005f 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -390,164 +574,33 @@ final class CfmotoOutput {
+@@ -390,164 +578,33 @@ final class CfmotoOutput {
              }
          }
  
@@ -237463,7 +237467,7 @@ index 69a1d99..d0d005f 100644
  
          private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
              guard now - since >= 180 else { return false }
-@@ -557,29 +610,8 @@ final class CfmotoOutput {
+@@ -557,29 +614,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -237495,7 +237499,7 @@ index 69a1d99..d0d005f 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -589,14 +621,14 @@ final class CfmotoOutput {
+@@ -589,14 +625,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -237512,7 +237516,7 @@ index 69a1d99..d0d005f 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -614,7 +646,7 @@ final class CfmotoOutput {
+@@ -614,7 +650,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -237521,7 +237525,7 @@ index 69a1d99..d0d005f 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -623,6 +655,87 @@ final class CfmotoOutput {
+@@ -623,6 +659,87 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -237609,7 +237613,7 @@ index 69a1d99..d0d005f 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -639,85 +752,73 @@ final class CfmotoOutput {
+@@ -639,85 +756,73 @@ final class CfmotoOutput {
                  queued += 1
                  return (true, false)
              }
@@ -237745,7 +237749,7 @@ index 69a1d99..d0d005f 100644
                              return
                          }
                          decoder?.invalidate()
-@@ -730,7 +831,6 @@ final class CfmotoOutput {
+@@ -730,7 +835,6 @@ final class CfmotoOutput {
                                  self.lock.withLock { self.decodeError = error }
                              })
                          waitingForIDR = false
@@ -237753,7 +237757,7 @@ index 69a1d99..d0d005f 100644
                      }
                      guard let decoder, !picture.isEmpty else { return }
                      try decoder.decode(AnnexB.lengthPrefixed(picture),
-@@ -742,17 +842,10 @@ final class CfmotoOutput {
+@@ -742,17 +846,10 @@ final class CfmotoOutput {
                      }
                      if let error { throw error }
                      if let image {
@@ -237774,7 +237778,7 @@ index 69a1d99..d0d005f 100644
                          }
                      }
                  } catch {
-@@ -760,21 +853,71 @@ final class CfmotoOutput {
+@@ -760,27 +857,89 @@ final class CfmotoOutput {
                      decoder = nil
                      lock.withLock { decoded = nil; decodeError = nil }
                      waitingForIDR = true
@@ -237834,6 +237838,14 @@ index 69a1d99..d0d005f 100644
          private func encode(_ image: CVPixelBuffer, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
              autoreleasepool {
                  do {
++                    let calls = lock.withLock { () -> Int in
++                        encodeCalls += 1
++                        return encodeCalls
++                    }
++                    if calls == 1 {
++                        onLog("\(profile.label) 编码开始：\(encodeWidth)×\(encodeHeight) @ \(effectiveFps) FPS · \(String(format: "%.1f", Double(effectiveBitrate) / 1_000_000)) Mbit/s"
++                            + "｜输入 \(CVPixelBufferGetWidth(image))×\(CVPixelBufferGetHeight(image))")
++                    }
                      if encoder == nil {
 -                        guard codecCooldown.canRebuild(at: now) else { return nil }
 -                        let level = [.ns150la, .easyConnLegacy].contains(profile.pxcVariant) ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
@@ -237851,7 +237863,36 @@ index 69a1d99..d0d005f 100644
                              guard let self else { return }
                              self.lock.withLock { self.encoded = result }
                          }
-@@ -799,28 +942,27 @@ final class CfmotoOutput {
+                         lastKeyframe = -.infinity
++                        onLog("\(profile.label) 编码器已建立（\(encodeWidth)×\(encodeHeight) · \(effectiveFps) FPS · \(effectiveBitrate) bit/s）")
++                    }
++                    guard let encoder else {
++                        noteEncodeDrop("编码器还没建起来（0.5 秒冷却中）")
++                        return nil
+                     }
+-                    guard let encoder else { return nil }
+                     let stamp = CMTime(seconds: now, preferredTimescale: 1_000_000)
+                     try encoder.encode(try fittedImage(image), presentationTime: stamp,
+                                        forceKeyframe: forceKeyframe || lastKeyframe == -.infinity)
+@@ -789,38 +948,63 @@ final class CfmotoOutput {
+                         defer { encoded = nil }
+                         return encoded
+                     }
+-                    let frame = try result?.get()
+-                    if frame?.isKeyframe == true { lastKeyframe = now }
+-                    return frame
++                    if let frame = try result?.get() {
++                        lock.withLock { encodeDropsStreak = 0 }
++                        if frame.isKeyframe { lastKeyframe = now }
++                        return frame
++                    }
++                    noteEncodeDrop("编码器没有回包（result 为空）")
++                    return nil
+                 } catch H264EncoderError.frameDropped {
++                    noteEncodeDrop("VideoToolbox 主动丢帧（RealTime + 码率上限）")
+                     return nil
+                 } catch {
+                     encoder?.invalidate()
                      encoder = nil
                      lastKeyframe = -.infinity
                      lock.withLock { encoded = nil }
@@ -237869,16 +237910,35 @@ index 69a1d99..d0d005f 100644
 -        private func discardStaleFrame() -> Bool {
 -            guard usesFreshVideoRecovery, latest != nil else { return false }
 -            latest = nil
--            lastKeyframe = -.infinity
++        /// 编码侧取证：丢了就写原因，连续丢 60 次（约 2 秒）自动换编码器并放宽码率上限。
++        private func noteEncodeDrop(_ reason: String) {
++            let streak = lock.withLock { () -> Int in
++                encodeDrops += 1
++                encodeDropsStreak += 1
++                return encodeDropsStreak
++            }
++            if streak <= 3 || streak % 60 == 0 {
++                let total = lock.withLock { encodeDrops }
++                onLog("\(profile.label) 编码丢帧（连续 \(streak) 次 / 累计 \(total) 次）：\(reason)")
++            }
++            guard streak >= 60 else { return }
++            encoder?.invalidate()
++            encoder = nil
+             lastKeyframe = -.infinity
 -            onLog("\(profile.label) 已停止发送旧画面，等待新帧")
 -            return true
--        }
++            lock.withLock { encoded = nil; encodeDropsStreak = 0 }
++            let raised = max(effectiveBitrate, Int(Double(effectiveBitrate) * 1.5))
++            effectiveBitrate = raised
++            onLog("\(profile.label) 【编码自愈】连续 60 次丢帧：已换编码器并把码率放宽到 \(String(format: "%.1f", Double(raised) / 1_000_000)) Mbit/s")
+         }
+ 
 +        /// 合成器：GPU 渲染。老版本用软件渲染器，1024×608@30fps 全靠 CPU 缩放，
 +        /// 一忙就掉帧、卡顿，画面看着像"花一下"。
 +        private lazy var compositor = CIContext(options: [.cacheIntermediates: false])
 +        private lazy var renderColorSpace = CGColorSpaceCreateDeviceRGB()
 +        private lazy var blackBackground = CIImage(color: .black)
- 
++
 +        /// 把 CarPlay 画面等比缩放后居中铺到仪表画布上。
 +        /// v15 三个要点：
 +        /// 1. 缩小时用 Lanczos（带预滤波），双线性直缩会把斜线、文字边缘缩成锯齿（这就是"边缘毛刺"）；
@@ -237892,7 +237952,7 @@ index 69a1d99..d0d005f 100644
              let buffer: CVPixelBuffer
              if let existing = scaledBuffer, scaledBufferSize == (width, height) {
                  buffer = existing
-@@ -836,31 +978,86 @@ final class CfmotoOutput {
+@@ -836,31 +1020,86 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
