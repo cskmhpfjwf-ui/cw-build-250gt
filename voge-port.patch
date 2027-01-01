@@ -236600,7 +236600,7 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 69a1d99..68bae53 100644
+index 69a1d99..ad0eb21 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,11 +19,17 @@ struct CfmotoProfile: Equatable {
@@ -237115,9 +237115,7 @@ index 69a1d99..68bae53 100644
 +                                        try voge.sendEmptyVideoReply()
 +                                        skipped += 1
 +                                    }
-                                 }
--                                if !respondsToEveryPull { try conn.waitForH264Request() }
--                                nextFrame = ProcessInfo.processInfo.systemUptime + interval
++                                }
 +                                var quick: H264EncodedFrame?
 +                                if active, let image = currentLatest() {
 +                                    quick = encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
@@ -237153,7 +237151,9 @@ index 69a1d99..68bae53 100644
 +                                    }
 +                                } else {
 +                                    Thread.sleep(forTimeInterval: 0.01)
-+                                }
+                                 }
+-                                if !respondsToEveryPull { try conn.waitForH264Request() }
+-                                nextFrame = ProcessInfo.processInfo.systemUptime + interval
 +                                continue
 +                            }
 +                            let ready = queue.sync { latest != nil }
@@ -238004,7 +238004,7 @@ index 69a1d99..68bae53 100644
              let buffer: CVPixelBuffer
              if let existing = scaledBuffer, scaledBufferSize == (width, height) {
                  buffer = existing
-@@ -836,31 +1068,90 @@ final class CfmotoOutput {
+@@ -836,31 +1068,115 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -238062,8 +238062,14 @@ index 69a1d99..68bae53 100644
 +                    // 而不是「画面真的缩到小窗里」。
 +                    let winBackdrop = CIImage(color: .black).cropped(to: win)
 +                    let video = CIImage(cvPixelBuffer: image)
-+                    let fit = min(win.width / max(1, video.extent.width),
-+                                  win.height / max(1, video.extent.height))
++                    // v35.8：小窗本身接近 16:9 时就铺满（不留黑边），比例差得多才等比缩进。
++                    let videoAspect = video.extent.width / max(1, video.extent.height)
++                    let winAspect = win.width / max(1, win.height)
++                    let fillMode = abs(videoAspect - winAspect) / max(0.01, winAspect) < 0.08
++                    let fit = fillMode ? max(win.width / max(1, video.extent.width),
++                                             win.height / max(1, video.extent.height))
++                                       : min(win.width / max(1, video.extent.width),
++                                             win.height / max(1, video.extent.height))
 +                    let scaled = video.transformed(by: CGAffineTransform(scaleX: fit, y: fit))
 +                    let placed = scaled.transformed(by: CGAffineTransform(
 +                        translationX: win.midX - scaled.extent.midX,
@@ -238074,9 +238080,28 @@ index 69a1d99..68bae53 100644
 +                if let front {
 +                    let f = front.transformed(by: CGAffineTransform(translationX: -front.extent.minX,
 +                                                                    y: -front.extent.minY))
-+                    out = f.transformed(by: CGAffineTransform(scaleX: bounds.width / max(1, f.extent.width),
-+                                                             y: bounds.height / max(1, f.extent.height)))
-+                        .composited(over: out).cropped(to: bounds)
++                    let whole = f.transformed(by: CGAffineTransform(scaleX: bounds.width / max(1, f.extent.width),
++                                                                   y: bounds.height / max(1, f.extent.height)))
++                        .cropped(to: bounds)
++                    if let window {
++                        // v35.8：图层层不能压在小窗上——以前整幅盖上去，车的界面上会多出一层
++                        // 半透明底图和图标，看着像「CarPlay 被图片盖住了」。这里把小窗挖空。
++                        let cut = CGRect(x: window.minX * bounds.width,
++                                         y: bounds.height - (window.maxY * bounds.height),
++                                         width: window.width * bounds.width,
++                                         height: window.height * bounds.height).insetBy(dx: 1, dy: 1)
++                        let clearCanvas = CIImage(color: .clear).cropped(to: bounds)
++                        let whiteMask = CIImage(color: .white).cropped(to: bounds)
++                        let holeMask = CIImage(color: .black).cropped(to: cut)
++                        let mask = holeMask.composited(over: whiteMask).cropped(to: bounds)
++                        let trimmed = whole.applyingFilter("CIBlendWithMask", parameters: [
++                            "inputBackgroundImage": clearCanvas,
++                            "inputMaskImage": mask
++                        ]).cropped(to: bounds)
++                        out = trimmed.composited(over: out).cropped(to: bounds)
++                    } else {
++                        out = whole.composited(over: out).cropped(to: bounds)
++                    }
 +                }
 +                compositor.render(out, to: buffer, bounds: bounds, colorSpace: renderColorSpace)
 +                return buffer
@@ -238141,7 +238166,7 @@ index 3f93be4..cab16db 100644
      private var checkingDisplaySince: TimeInterval?
      private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
-index d71f102..66125aa 100644
+index d71f102..d2c7258 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -15,7 +15,7 @@
@@ -238149,7 +238174,7 @@ index d71f102..66125aa 100644
  	<string>APPL</string>
  	<key>CFBundleShortVersionString</key>
 -	<string>1.2.2</string>
-+	<string>1.35.7</string>
++	<string>1.35.8</string>
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
@@ -238158,7 +238183,7 @@ index d71f102..66125aa 100644
  	</array>
  	<key>CFBundleVersion</key>
 -	<string>30</string>
-+	<string>46</string>
++	<string>47</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -238177,51 +238202,65 @@ index d71f102..66125aa 100644
  	<key>UISupportedInterfaceOrientations</key>
 diff --git a/App/InstrumentSmartLayout.swift b/App/InstrumentSmartLayout.swift
 new file mode 100644
-index 0000000..54239c6
+index 0000000..05753ca
 --- /dev/null
 +++ b/App/InstrumentSmartLayout.swift
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,343 @@
 +import CoreGraphics
 +import Foundation
 +import UIKit
 +
-+/// 智能排版（1.35.7）：给自定义仪表做「先自动摆好，再让人手调」的排版引擎。
++/// 智能排版（1.35.8）：给自定义仪表做「先自动摆好，再让人手调」的排版引擎。
 +///
-+/// 规则是确定性的——同一套图层每次排出来一模一样，不会每次点一下位置都变。
-+/// 思路：
-+/// 1. 先把 CarPlay 小窗当成禁区（B 档），剩下的画面切成「上 / 下 / 左 / 右」几块空闲带；
-+/// 2. 挑面积最大的一块当主区；
-+/// 3. 按「速度 → 时间 → 时长 → 文字 → 徽标 → 图片 → 圆环」的阅读优先级依次落位；
-+/// 4. 每个图层落位时都做一次重叠检测，撞上了就往下让、再不行就缩小一档，绝不叠字。
++/// 1.35.7 的算法是「把 CarPlay 小窗挖掉、剩下的最大一块空地全塞进去」，实测结果是：
++/// 读数全挤在左侧窄条里、文字压在画面顶边、徽标和图片叠在一起。
++/// 这一版改成分区摆放，跟车主心里的画面结构一致：
++///
++/// - CarPlay 小窗是禁区（连 8 px 安全边一起挖掉），任何图层都不许压上去；
++/// - 小窗上方那条横幅＝「上区」，小窗左边＝「左区」，右边＝「右区」，下方＝「下区」；
++/// - 车速进左区（左区太窄就进上区正中），时间贴右区右上角，骑行时长接在时间下面；
++/// - 文字、徽标从上区左端起，一行一行往下排；
++/// - 小图进右区或下区，大图（超过画布 25%，通常是铺底的装饰图）保持原位、不参与挪动；
++/// - 所有尺寸都用真实字体量（不是估的），所以不会出现「量出来 200 实际画 260」那种叠字。
 +enum InstrumentSmartLayout {
 +
-+    /// 整套重排：用于「智能排版」按钮、新建皮肤、载入没有坐标的旧皮肤。
++    /// 整套重排：用于「一键重排」按钮、新建皮肤、载入没有坐标的旧皮肤。
 +    static func reflow(_ theme: InstrumentTheme, includeHidden: Bool = false) -> InstrumentTheme {
 +        var out = theme
-+        let canvas = canvasSize(of: theme)
-+        let window = out.customDashboard ? windowRect(theme, canvas) : nil
-+        let main = freeBands(canvas, window).max(by: { $0.width * $0.height < $1.width * $1.height })
-+            ?? CGRect(x: 16, y: 12, width: canvas.width - 32, height: canvas.height - 24)
++        let canvas = canvasSize(of: out)
++        let win = windowRect(out, canvas)
++        let zone = zones(canvas: canvas, window: win)
 +
 +        var blocked: [CGRect] = []
-+        if let window { blocked.append(window.insetBy(dx: 8, dy: 8)) }
-+        var stackTop = main.minY + main.height * 0.42
-+        var clockBottom = main.minY
++        if let win { blocked.append(win.insetBy(dx: 8, dy: 8)) }
++        var stackTop = zone.top.minY + 8
++        var clockBottom = zone.right.minY
 +
 +        for kind in order {
-+            for index in out.layers.indices where out.layers[index].kind == kind {
-+                if out.layers[index].hidden && !includeHidden { continue }
++            var index = 0
++            while index < out.layers.count {
++                if out.layers[index].kind != kind { index += 1; continue }
 +                var layer = out.layers[index]
-+                if kind == .speed { layer.fontSize = Double(fontSizeForHero(main: main, canvas: canvas)) }
-+                let (box, fit) = place(layer, main: main, canvas: canvas, blocked: &blocked,
-+                                       stackTop: &stackTop, clockBottom: &clockBottom)
++                index += 1
++                if layer.hidden && !includeHidden { continue }
++                if kind == .speed {
++                    layer.fontSize = Double(heroFont(size: heroZone(zone), base: canvas.width / 1024))
++                }
++                let size = measured(layer, canvas: canvas)
++                if kind == .image && size.width * size.height > canvas.width * canvas.height * 0.25 {
++                    // 铺满屏幕的装饰图：留在原地，只占位不挪动，免得把整张底图甩到一边。
++                    blocked.append(bodyRect(layer, size: size, canvas: canvas))
++                    continue
++                }
++                let (box, fit) = resolve(kind: kind, size: size, zone: zone, canvas: canvas, window: win,
++                                         blocked: &blocked, stackTop: &stackTop, clockBottom: &clockBottom)
 +                if fit < 1 {
 +                    layer.scale = layer.scale * Double(fit)
 +                    if layer.kind.usesFont { layer.fontSize = layer.fontSize * Double(fit) }
 +                }
 +                layer.x = Double(box.midX / canvas.width)
 +                layer.y = Double(box.midY / canvas.height)
-+                out.layers[index] = layer
++                out.layers[index - 1] = layer
 +            }
 +        }
 +        out.updatedAt = Date()
@@ -238230,29 +238269,32 @@ index 0000000..54239c6
 +
 +    /// 只摆一个新加进来的图层：已有的图层都当已占位，不动车主手调过的位置。
 +    static func place(_ layer: InstrumentThemeLayer, in theme: InstrumentTheme) -> InstrumentThemeLayer {
-+        let out = theme
 +        let canvas = canvasSize(of: theme)
-+        let window = out.customDashboard ? windowRect(theme, canvas) : nil
-+        let main = freeBands(canvas, window).max(by: { $0.width * $0.height < $1.width * $1.height })
-+            ?? CGRect(x: 16, y: 12, width: canvas.width - 32, height: canvas.height - 24)
++        let win = windowRect(theme, canvas)
++        let zone = zones(canvas: canvas, window: win)
 +
 +        var blocked: [CGRect] = []
-+        if let window { blocked.append(window.insetBy(dx: 8, dy: 8)) }
-+        for other in out.layers where other.id != layer.id && !other.hidden {
-+            blocked.append(box(for: other, canvas: canvas).insetBy(dx: -6, dy: -6))
++        if let win { blocked.append(win.insetBy(dx: 8, dy: 8)) }
++        var stackTop = zone.top.minY + 8
++        var clockBottom = zone.right.minY
++        for other in theme.layers where other.id != layer.id && !other.hidden {
++            let size = measured(other, canvas: canvas)
++            let body = bodyRect(other, size: size, canvas: canvas)
++            blocked.append(body.insetBy(dx: -8, dy: -6))
++            switch other.kind {
++            case .clock: clockBottom = max(clockBottom, body.maxY)
++            case .text, .badge: stackTop = max(stackTop, body.maxY + 8)
++            default: break
++            }
 +        }
-+        var stackTop = main.minY + main.height * 0.42
-+        for other in out.layers where other.id != layer.id && !other.hidden && other.kind == .text {
-+            stackTop = max(stackTop, box(for: other, canvas: canvas).maxY + 10)
-+        }
-+        var clockBottom = main.minY
-+        for other in out.layers where other.id != layer.id && !other.hidden && other.kind == .clock {
-+            clockBottom = max(clockBottom, box(for: other, canvas: canvas).maxY)
-+        }
++
 +        var placed = layer
-+        if placed.kind == .speed { placed.fontSize = Double(fontSizeForHero(main: main, canvas: canvas)) }
-+        let (box, fit) = place(placed, main: main, canvas: canvas, blocked: &blocked,
-+                               stackTop: &stackTop, clockBottom: &clockBottom)
++        if placed.kind == .speed {
++            placed.fontSize = Double(heroFont(size: heroZone(zone), base: canvas.width / 1024))
++        }
++        let size = measured(placed, canvas: canvas)
++        let (box, fit) = resolve(kind: placed.kind, size: size, zone: zone, canvas: canvas, window: win,
++                                 blocked: &blocked, stackTop: &stackTop, clockBottom: &clockBottom)
 +        if fit < 1 {
 +            placed.scale = placed.scale * Double(fit)
 +            if placed.kind.usesFont { placed.fontSize = placed.fontSize * Double(fit) }
@@ -238262,7 +238304,15 @@ index 0000000..54239c6
 +        return placed
 +    }
 +
-+    // MARK: - 内部
++    // MARK: - 分区
++
++    struct Zones {
++        var top: CGRect
++        var left: CGRect
++        var right: CGRect
++        var bottom: CGRect
++        var full: CGRect
++    }
 +
 +    /// 阅读优先级：车主最常看的东西先占好位置。
 +    private static let order: [InstrumentThemeLayerKind] =
@@ -238272,54 +238322,86 @@ index 0000000..54239c6
 +        CGSize(width: max(320, CGFloat(theme.canvasWidth)), height: max(240, CGFloat(theme.canvasHeight)))
 +    }
 +
-+    private static func windowRect(_ theme: InstrumentTheme, _ canvas: CGSize) -> CGRect {
++    private static func windowRect(_ theme: InstrumentTheme, _ canvas: CGSize) -> CGRect? {
++        guard theme.customDashboard else { return nil }
 +        let r = theme.windowRect
 +        return CGRect(x: r.minX * canvas.width, y: r.minY * canvas.height,
 +                      width: r.width * canvas.width, height: r.height * canvas.height)
 +    }
 +
-+    /// 小窗外围的空闲带（左上原点，像素）。
-+    private static func freeBands(_ canvas: CGSize, _ window: CGRect?) -> [CGRect] {
-+        let edge: CGFloat = 14
++    private static func zones(canvas: CGSize, window: CGRect?) -> Zones {
++        let gap: CGFloat = 10
++        let full = CGRect(x: 16, y: 14, width: canvas.width - 32, height: canvas.height - 28)
 +        guard let w = window else {
-+            return [CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height).insetBy(dx: edge, dy: edge)]
++            return Zones(top: full, left: full, right: full, bottom: full, full: full)
 +        }
-+        var bands: [CGRect] = []
-+        if w.minY > 40 { bands.append(CGRect(x: 0, y: 0, width: canvas.width, height: w.minY - 8)) }
-+        if canvas.height - w.maxY > 40 {
-+            bands.append(CGRect(x: 0, y: w.maxY + 8, width: canvas.width, height: canvas.height - w.maxY - 8))
-+        }
-+        if w.minX > 40 { bands.append(CGRect(x: 0, y: 0, width: w.minX - 8, height: canvas.height)) }
-+        if canvas.width - w.maxX > 40 {
-+            bands.append(CGRect(x: w.maxX + 8, y: 0, width: canvas.width - w.maxX - 8, height: canvas.height))
-+        }
-+        return bands.map { $0.insetBy(dx: edge, dy: edge) }.filter { $0.width > 60 && $0.height > 36 }
++        let topH = max(0, w.minY - gap - 14)
++        let top = CGRect(x: 16, y: 14, width: canvas.width - 32, height: topH)
++        let bottomY = w.maxY + gap
++        let bottomH = max(0, canvas.height - bottomY - 14)
++        let bottom = CGRect(x: 16, y: bottomY, width: canvas.width - 32, height: bottomH)
++        let leftW = max(0, w.minX - gap - 16)
++        let left = CGRect(x: 16, y: 14, width: leftW, height: canvas.height - 28)
++        let rightX = w.maxX + gap
++        let rightW = max(0, canvas.width - rightX - 16)
++        let right = CGRect(x: rightX, y: 14, width: rightW, height: canvas.height - 28)
++        return Zones(top: top, left: left, right: right, bottom: bottom, full: full)
 +    }
 +
-+    private static func box(for layer: InstrumentThemeLayer, canvas: CGSize) -> CGRect {
-+        let size = estimatedSize(layer, canvas: canvas)
-+        return CGRect(x: CGFloat(layer.x) * canvas.width - size.width / 2,
-+                      y: CGFloat(layer.y) * canvas.height - size.height / 2,
-+                      width: size.width, height: size.height)
++    /// 车速的主场：优先左区，左区太窄就用上区，都太窄就退回整块画布。
++    private static func heroZone(_ zone: Zones) -> CGRect {
++        if zone.left.width >= 150 && zone.left.height >= 150 { return zone.left }
++        if zone.top.width >= 240 && zone.top.height >= 110 { return zone.top }
++        if zone.bottom.height >= 110 { return zone.bottom }
++        return zone.full
 +    }
 +
-+    private static func estimatedSize(_ layer: InstrumentThemeLayer, canvas: CGSize) -> CGSize {
++    private static func heroFont(size: CGRect, base: CGFloat) -> CGFloat {
++        let byHeight = size.height * 0.62
++        let byWidth = size.width * 0.32
++        let target = min(byHeight, min(byWidth, 150 / max(0.3, base)))
++        return max(40, target)
++    }
++
++    // MARK: - 量尺寸（跟渲染器逐项对齐）
++
++    private static func measured(_ layer: InstrumentThemeLayer, canvas: CGSize) -> CGSize {
 +        let base = canvas.width / 1024
++        let font = max(8, CGFloat(layer.fontSize) * base)
 +        let scale = base * CGFloat(max(0.05, layer.scale))
-+        let font = CGFloat(max(6, layer.fontSize)) * base
 +        switch layer.kind {
 +        case .speed:
-+            return CGSize(width: font * 1.95, height: font * 1.2)
++            let text = layer.previewText.isEmpty ? "88" : layer.previewText
++            let big = NSAttributedString(string: text, attributes: [
++                .font: UIFont.systemFont(ofSize: font, weight: .bold)
++            ]).size()
++            let unitFont = font * 0.28
++            let unit = NSAttributedString(string: "km/h", attributes: [
++                .font: UIFont.systemFont(ofSize: unitFont, weight: .medium)
++            ]).size()
++            return CGSize(width: max(big.width, big.width * 0.06 + unit.width) + 6,
++                          height: big.height + unit.height)
 +        case .clock, .rideTime:
-+            return CGSize(width: font * 2.4, height: font * 1.25)
++            let text = layer.kind == .clock ? "88:88" : "88:88:88"
++            let size = NSAttributedString(string: text, attributes: [
++                .font: UIFont.systemFont(ofSize: font, weight: .semibold)
++            ]).size()
++            return CGSize(width: size.width + 6, height: size.height + 4)
 +        case .text:
-+            let count = CGFloat(max(1, layer.text.count))
-+            return CGSize(width: min(560, font * count * 0.98), height: font * 1.35)
++            let text = layer.text.isEmpty ? layer.kind.title : layer.text
++            let size = NSAttributedString(string: text, attributes: [
++                .font: UIFont.systemFont(ofSize: font, weight: .regular)
++            ]).size()
++            return CGSize(width: size.width + 6, height: size.height + 4)
 +        case .badge:
-+            let count = CGFloat(max(1, layer.text.count))
-+            return CGSize(width: min(420, font * count * 0.98) + 26 * scale, height: font * 1.5)
++            let text = layer.text.isEmpty ? CWL("徽标") : layer.text
++            let size = NSAttributedString(string: text, attributes: [
++                .font: UIFont.systemFont(ofSize: font, weight: .semibold)
++            ]).size()
++            let padding = 12 * scale
++            return CGSize(width: size.width + padding * 2 + 4, height: size.height + padding + 4)
 +        case .ring:
-+            return CGSize(width: 240 * scale, height: 240 * scale)
++            return CGSize(width: 240 * scale + 8, height: 240 * scale + 8)
 +        case .image:
 +            if let image = InstrumentThemeStore.image(named: layer.assetName), image.size.width > 1 {
 +                return CGSize(width: image.size.width * scale, height: image.size.height * scale)
@@ -238328,89 +238410,151 @@ index 0000000..54239c6
 +        }
 +    }
 +
-+    private static func fontSizeForHero(main: CGRect, canvas: CGSize) -> CGFloat {
-+        let base = canvas.width / 1024
-+        let target = min(main.height * 0.55, 150 / base)
-+        return max(48, min(150, target))
++    /// 图层当前的 bbox（归一化中心 → 像素）。
++    private static func bodyRect(_ layer: InstrumentThemeLayer, size: CGSize, canvas: CGSize) -> CGRect {
++        CGRect(x: CGFloat(layer.x) * canvas.width - size.width / 2,
++               y: CGFloat(layer.y) * canvas.height - size.height / 2,
++               width: size.width, height: size.height)
 +    }
 +
-+    /// 落位：先按种类挑一个「设计上合理」的锚点，撞上了就往下/往右让，最后才缩小。
-+    private static func place(_ layer: InstrumentThemeLayer, main: CGRect, canvas: CGSize,
-+                              blocked: inout [CGRect], stackTop: inout CGFloat,
-+                              clockBottom: inout CGFloat) -> (CGRect, CGFloat) {
-+        let candidate = layer
-+        let natural = estimatedSize(candidate, canvas: canvas)
-+        var size = natural
-+        var fit: CGFloat = 1
-+        for _ in 0..<3 {
-+            let anchors = anchorPoints(for: candidate.kind, main: main, size: size,
-+                                       stackTop: stackTop, clockBottom: clockBottom)
-+            for anchor in anchors {
-+                let rect = CGRect(x: anchor.x - size.width / 2, y: anchor.y - size.height / 2,
-+                                  width: size.width, height: size.height)
-+                guard main.insetBy(dx: -2, dy: -2).contains(rect) else { continue }
-+                if blocked.contains(where: { $0.intersects(rect) }) { continue }
-+                blocked.append(rect.insetBy(dx: -8, dy: -6))
-+                switch candidate.kind {
-+                case .clock: clockBottom = max(clockBottom, rect.maxY)
-+                case .text: stackTop = max(stackTop, rect.maxY + 12)
-+                default: break
-+                }
-+                return (rect, fit)
-+            }
-+            fit *= 0.82
-+            size = CGSize(width: natural.width * fit, height: natural.height * fit)
++    // MARK: - 落位
++
++    /// 每类图层在自己那块区里的候选位置：先给设计上合理的位置，撞了再沿 y / x 让。
++    private static func candidates(kind: InstrumentThemeLayerKind, size: CGSize, zone: Zones,
++                                   stackTop: CGFloat, clockBottom: CGFloat) -> [CGRect] {
++        let m: CGFloat = 8
++        let topY = zone.top.minY + m
++        let topCy = min(zone.top.maxY - size.height / 2 - m, topY + size.height / 2)
++        let rightCx = zone.right.maxX - size.width / 2 - m
++        let leftCx = zone.left.minX + size.width / 2 + m
++        let stackY = max(topY, stackTop) + size.height / 2
++        var list: [CGRect] = []
++
++        func rect(cx: CGFloat, cy: CGFloat) -> CGRect {
++            CGRect(x: cx - size.width / 2, y: cy - size.height / 2,
++                   width: size.width, height: size.height)
 +        }
-+        // 实在放不下：塞在主区右下角，至少不叠在别人身上。
-+        let fallback = CGRect(x: main.maxX - size.width, y: main.maxY - size.height,
-+                              width: size.width, height: size.height)
-+        blocked.append(fallback)
-+        return (fallback, fit)
-+    }
 +
-+    private static func anchorPoints(for kind: InstrumentThemeLayerKind, main: CGRect, size: CGSize,
-+                                     stackTop: CGFloat, clockBottom: CGFloat) -> [CGPoint] {
-+        let right = main.maxX - size.width / 2 - 8
-+        let left = main.minX + size.width / 2 + 8
-+        var points: [CGPoint] = []
 +        switch kind {
 +        case .speed:
-+            points = [CGPoint(x: main.midX, y: main.minY + main.height * 0.40),
-+                      CGPoint(x: main.midX, y: main.midY),
-+                      CGPoint(x: main.midX, y: main.minY + main.height * 0.28)]
++            list.append(rect(cx: zone.left.midX, cy: zone.left.midY))
++            list.append(rect(cx: zone.top.midX, cy: zone.top.midY))
++            list.append(rect(cx: zone.bottom.midX, cy: zone.bottom.midY))
++            list.append(rect(cx: zone.right.midX, cy: zone.right.midY))
++            list.append(rect(cx: zone.full.midX, cy: zone.full.midY))
 +        case .clock:
-+            points = [CGPoint(x: right, y: main.minY + size.height / 2 + 6),
-+                      CGPoint(x: right, y: main.minY + size.height / 2 + 6 + size.height)]
++            list.append(rect(cx: rightCx, cy: max(zone.right.minY + m, clockBottom) + size.height / 2))
++            list.append(rect(cx: zone.top.maxX - size.width / 2 - m, cy: topCy))
++            list.append(rect(cx: zone.top.midX, cy: topCy))
++            list.append(rect(cx: rightCx, cy: zone.right.midY))
 +        case .rideTime:
-+            let base = max(clockBottom, main.minY) + 14 + size.height / 2
-+            points = [CGPoint(x: right, y: base),
-+                      CGPoint(x: right, y: base + size.height + 8),
-+                      CGPoint(x: left, y: main.minY + size.height / 2 + 6)]
++            list.append(rect(cx: rightCx, cy: clockBottom + 10 + size.height / 2))
++            list.append(rect(cx: zone.top.maxX - size.width / 2 - m, cy: topCy))
++            list.append(rect(cx: leftCx, cy: zone.left.maxY - size.height / 2 - m))
++            list.append(rect(cx: rightCx, cy: zone.right.midY))
 +        case .text:
-+            points = [CGPoint(x: left, y: stackTop + size.height / 2),
-+                      CGPoint(x: left, y: stackTop + size.height * 2),
-+                      CGPoint(x: main.midX, y: main.maxY - size.height)]
++            list.append(rect(cx: zone.top.minX + m + size.width / 2, cy: stackY))
++            list.append(rect(cx: leftCx, cy: stackY))
++            list.append(rect(cx: zone.top.minX + m + size.width / 2, cy: topCy))
++            list.append(rect(cx: zone.bottom.minX + m + size.width / 2, cy: zone.bottom.minY + m + size.height / 2))
++            list.append(rect(cx: zone.full.midX, cy: zone.full.midY))
 +        case .badge:
-+            points = [CGPoint(x: left, y: main.minY + size.height / 2 + 6),
-+                      CGPoint(x: left, y: main.minY + size.height * 2),
-+                      CGPoint(x: main.midX, y: main.maxY - size.height)]
++            list.append(rect(cx: zone.top.minX + m + size.width / 2, cy: stackY))
++            list.append(rect(cx: leftCx, cy: zone.left.minY + m + size.height / 2))
++            list.append(rect(cx: zone.top.minX + m + size.width / 2, cy: topCy))
++            list.append(rect(cx: zone.bottom.minX + m + size.width / 2, cy: zone.bottom.minY + m + size.height / 2))
++            list.append(rect(cx: zone.full.midX, cy: zone.full.maxY - m - size.height / 2))
 +        case .image:
-+            points = [CGPoint(x: main.maxX - size.width / 2 - 10, y: main.maxY - size.height / 2 - 10),
-+                      CGPoint(x: main.minX + size.width / 2 + 10, y: main.maxY - size.height / 2 - 10),
-+                      CGPoint(x: main.midX, y: main.midY)]
++            list.append(rect(cx: zone.right.midX, cy: zone.right.midY))
++            list.append(rect(cx: zone.bottom.maxX - m - size.width / 2, cy: zone.bottom.midY))
++            list.append(rect(cx: zone.left.midX, cy: zone.left.maxY - m - size.height / 2))
++            list.append(rect(cx: zone.full.midX, cy: zone.full.midY))
 +        case .ring:
-+            points = [CGPoint(x: main.midX, y: main.minY + main.height * 0.40),
-+                      CGPoint(x: main.midX, y: main.midY)]
++            list.append(rect(cx: zone.left.midX, cy: zone.left.midY))
++            list.append(rect(cx: zone.top.midX, cy: zone.top.midY))
++            list.append(rect(cx: zone.full.midX, cy: zone.full.midY))
 +        }
-+        return points
++        return list
++    }
++
++    /// 在一个矩形里找不撞别人的落点；先按候选试，再沿 y / x 平移。
++    private static func settle(_ ideal: CGRect, zone: CGRect, canvas: CGSize, blocked: [CGRect]) -> CGRect? {
++        guard zone.width >= ideal.width, zone.height >= ideal.height else { return nil }
++        var base = ideal
++        base.origin.x = min(max(base.minX, zone.minX), zone.maxX - base.width)
++        base.origin.y = min(max(base.minY, zone.minY), zone.maxY - base.height)
++        var tries: [CGRect] = [base]
++        let stepY = base.height + 12
++        let stepX = base.width + 12
++        var i = 1
++        while i <= 5 {
++            tries.append(base.offsetBy(dx: 0, dy: CGFloat(i) * stepY))
++            tries.append(base.offsetBy(dx: 0, dy: -CGFloat(i) * stepY))
++            tries.append(base.offsetBy(dx: CGFloat(i) * stepX, dy: 0))
++            tries.append(base.offsetBy(dx: -CGFloat(i) * stepX, dy: 0))
++            i += 1
++        }
++        for candidate in tries {
++            let clamped = CGRect(x: min(max(candidate.minX, zone.minX), zone.maxX - candidate.width),
++                                 y: min(max(candidate.minY, zone.minY), zone.maxY - candidate.height),
++                                 width: candidate.width, height: candidate.height)
++            guard canvas.contains(clamped.insetBy(dx: 2, dy: 2)) else { continue }
++            if blocked.contains(where: { $0.intersects(clamped) }) { continue }
++            return clamped
++        }
++        return nil
++    }
++
++    private static func resolve(kind: InstrumentThemeLayerKind, size: CGSize, zone: Zones, canvas: CGSize,
++                                window: CGRect?, blocked: inout [CGRect], stackTop: inout CGFloat,
++                                clockBottom: inout CGFloat) -> (CGRect, CGFloat) {
++        var workSize = size
++        var fit: CGFloat = 1
++        var attempt = 0
++        while attempt < 3 {
++            let picks = candidates(kind: kind, size: workSize, zone: zone,
++                                   stackTop: stackTop, clockBottom: clockBottom)
++            for ideal in picks {
++                let area: CGRect
++                switch kind {
++                case .speed: area = heroZone(zone).union(zone.top)
++                default: area = zone.full
++                }
++                if let placed = settle(ideal, zone: area.insetBy(dx: -1, dy: -1), canvas: canvas, blocked: blocked) {
++                    blocked.append(placed.insetBy(dx: -8, dy: -6))
++                    switch kind {
++                    case .clock: clockBottom = max(clockBottom, placed.maxY)
++                    case .text, .badge: stackTop = max(stackTop, placed.maxY + 8)
++                    default: break
++                    }
++                    return (placed, fit)
++                }
++            }
++            fit *= 0.85
++            workSize = CGSize(width: size.width * fit, height: size.height * fit)
++            attempt += 1
++        }
++        var fallback = CGRect(x: zone.full.midX - workSize.width / 2,
++                              y: zone.full.midY - workSize.height / 2,
++                              width: workSize.width, height: workSize.height)
++        // 兜底也不许压 CarPlay 小窗：先试上区，再试下区。
++        if window != nil {
++            if let up = settle(fallback, zone: zone.top, canvas: canvas, blocked: blocked) {
++                fallback = up
++            } else if let down = settle(fallback, zone: zone.bottom, canvas: canvas, blocked: blocked) {
++                fallback = down
++            }
++        }
++        blocked.append(fallback.insetBy(dx: -8, dy: -6))
++        return (fallback, fit)
 +    }
 +}
 diff --git a/App/InstrumentTheme.swift b/App/InstrumentTheme.swift
 new file mode 100644
-index 0000000..60c8141
+index 0000000..03180c7
 --- /dev/null
 +++ b/App/InstrumentTheme.swift
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,459 @@
 +import CoreGraphics
 +import Foundation
 +import UIKit
@@ -238501,11 +238645,12 @@ index 0000000..60c8141
 +    /// 新设计 1.35 · B 档「自定义仪表」：皮肤整屏铺底，CarPlay 只出现在下面这块小窗里。
 +    /// 关着的时候沿用 1.34 的叠加口径（皮肤是半透明叠图，底下还是完整的 CarPlay 画面）。
 +    var customDashboard = false
-+    /// 小窗位置与大小，归一化（左上原点）。
-+    var windowX = 0.38
-+    var windowY = 0.10
-+    var windowW = 0.58
-+    var windowH = 0.80
++    /// 小窗位置与大小，归一化（左上原点）。默认「屏幕下方居中、面积约占 1/6」，
++    /// 而且是 16:9——CarPlay 画面正好填满小窗，不留黑边。
++    var windowX = 0.29
++    var windowY = 0.60
++    var windowW = 0.42
++    var windowH = 0.40
 +
 +    var canvasSize: CGSize { CGSize(width: canvasWidth, height: canvasHeight) }
 +
@@ -238554,10 +238699,16 @@ index 0000000..60c8141
 +        layers = (try? container.decode([InstrumentThemeLayer].self, forKey: .layers)) ?? []
 +        updatedAt = (try? container.decode(Date.self, forKey: .updatedAt)) ?? Date()
 +        customDashboard = (try? container.decode(Bool.self, forKey: .customDashboard)) ?? false
-+        windowX = (try? container.decode(Double.self, forKey: .windowX)) ?? 0.38
-+        windowY = (try? container.decode(Double.self, forKey: .windowY)) ?? 0.10
-+        windowW = (try? container.decode(Double.self, forKey: .windowW)) ?? 0.58
-+        windowH = (try? container.decode(Double.self, forKey: .windowH)) ?? 0.80
++        windowX = (try? container.decode(Double.self, forKey: .windowX)) ?? 0.29
++        windowY = (try? container.decode(Double.self, forKey: .windowY)) ?? 0.60
++        windowW = (try? container.decode(Double.self, forKey: .windowW)) ?? 0.42
++        windowH = (try? container.decode(Double.self, forKey: .windowH)) ?? 0.40
++        // 1.35.7 的老默认是「右侧大窗 0.38/0.10/0.58/0.80」。车主压根没调过小窗时，
++        // 把这套老默认迁到新的「下方居中、约占 1/6、16:9」，免得继续用那个畸形大窗。
++        if abs(windowX - 0.38) < 0.001, abs(windowY - 0.10) < 0.001,
++           abs(windowW - 0.58) < 0.001, abs(windowH - 0.80) < 0.001 {
++            windowX = 0.29; windowY = 0.60; windowW = 0.42; windowH = 0.40
++        }
 +    }
 +}
 +
@@ -238865,10 +239016,10 @@ index 0000000..60c8141
 +}
 diff --git a/App/InstrumentThemeEditor.swift b/App/InstrumentThemeEditor.swift
 new file mode 100644
-index 0000000..4714d30
+index 0000000..09a033c
 --- /dev/null
 +++ b/App/InstrumentThemeEditor.swift
-@@ -0,0 +1,624 @@
+@@ -0,0 +1,630 @@
 +import PhotosUI
 +import SwiftUI
 +import UIKit
@@ -239224,7 +239375,7 @@ index 0000000..4714d30
 +                    .font(.system(size: 11))
 +                    .tint(HomeTheme.accent)
 +            }
-+            Text(CWL("程序会先把 CarPlay 小窗当禁区，把剩下画面切成几块空闲区，再按「速度 → 时间 → 时长 → 文字 → 徽标 → 图片 → 圆环」的阅读顺序依次落位，位置腾挪不开就自动缩一档，保证不叠字。排完照样能拖动、改字号，手调优先。"))
++            Text(CWL("分区摆放：CarPlay 小窗当禁区，小窗上方放文字/徽标、左边放车速、右边放时间和时长、下方放小图，按「速度 → 时间 → 时长 → 文字 → 徽标 → 图片 → 圆环」的顺序各就各位，尺寸按真实字体量，互相撞就往下让、再不行缩一档。铺满屏幕的大底图不动。排完照样能拖、能改字号，手调优先。"))
 +                .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
 +            Button {
 +                theme = InstrumentSmartLayout.reflow(theme)
@@ -239256,8 +239407,8 @@ index 0000000..4714d30
 +                    .font(.system(size: 11, weight: .semibold)).foregroundColor(HomeTheme.secondaryText)
 +                HStack(spacing: 8) {
 +                    presetButton(CWL("底部居中 1/6")) {
-+                        theme.windowW = 0.50; theme.windowH = 0.17
-+                        theme.windowX = 0.25; theme.windowY = 0.83
++                        theme.windowW = 0.42; theme.windowH = 0.40
++                        theme.windowX = 0.29; theme.windowY = 0.60
 +                    }
 +                    presetButton(CWL("右侧半屏")) {
 +                        theme.windowW = 0.50; theme.windowH = 1.0
@@ -239286,7 +239437,7 @@ index 0000000..4714d30
 +                slider(CWL("小窗高度"), value: Binding(
 +                    get: { theme.windowH },
 +                    set: { theme.windowH = $0 }), range: 0.12...1, format: "%.0f%%")
-+                Text(CWL("小窗里放的是完整的 CarPlay 画面：等比缩进窗内、居中、剩下的补黑边，不会切掉界面。想让它更像「车机小窗」，就把小窗做得接近 16:9。"))
++                Text(CWL("小窗本身是 16:9 时 CarPlay 直接铺满、不留黑边；比例差得多才等比缩进去、补黑边。图层永远不会画进小窗里。"))
 +                    .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
 +            }
 +        }
@@ -239306,6 +239457,12 @@ index 0000000..4714d30
 +                            supportsOpacity: false)
 +                    .font(.system(size: 12))
 +                Spacer()
++                Button(CWL("清空底色")) {
++                    theme.backgroundOpacity = 0
++                    theme.backgroundHex = "#000000"
++                    theme.backgroundImageName = ""
++                }
++                .font(.system(size: 12)).foregroundColor(HomeTheme.accent)
 +                Button(theme.backgroundImageName.isEmpty ? CWL("选一张底图") : CWL("换底图")) {
 +                    showingPhotos = true
 +                }
@@ -239315,7 +239472,7 @@ index 0000000..4714d30
 +                        .font(.system(size: 12)).foregroundColor(.red.opacity(0.85))
 +                }
 +            }
-+            Text(CWL("底色浓度 0 时完全不铺底，CarPlay 画面直接透出来。"))
++            Text(CWL("底色浓度就是「整块屏幕铺多少这个颜色」：浓度 100% 时整屏会被这个颜色盖死（黄色底＝整屏发黄），底图也被盖住。想让底图露出来就把浓度降到 30% 以下，或直接点「清空底色」。"))
 +                .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
 +        }
 +    }
@@ -241162,7 +241319,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..f5b3d30 100644
+index 2f2605b..b977d1d 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -242478,7 +242635,7 @@ index 2f2605b..f5b3d30 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.35.7 · 上游 1.2.2 底座 · 自定义仪表 + 智能排版 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.35.8 · 上游 1.2.2 底座 · 分区智能排版 + 小窗不压图 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -243502,7 +243659,7 @@ index 2f2605b..f5b3d30 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.35.7（上游 1.2.2 底座 · 自定义仪表 + 智能排版 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.35.8（上游 1.2.2 底座 · 分区智能排版 + 自定义仪表 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
