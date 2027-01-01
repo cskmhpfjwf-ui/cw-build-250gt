@@ -238141,7 +238141,7 @@ index 3f93be4..cab16db 100644
      private var checkingDisplaySince: TimeInterval?
      private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
-index d71f102..156dca8 100644
+index d71f102..66125aa 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -15,7 +15,7 @@
@@ -238149,7 +238149,7 @@ index d71f102..156dca8 100644
  	<string>APPL</string>
  	<key>CFBundleShortVersionString</key>
 -	<string>1.2.2</string>
-+	<string>1.35.6</string>
++	<string>1.35.7</string>
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
@@ -238158,7 +238158,7 @@ index d71f102..156dca8 100644
  	</array>
  	<key>CFBundleVersion</key>
 -	<string>30</string>
-+	<string>45</string>
++	<string>46</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -238175,12 +238175,242 @@ index d71f102..156dca8 100644
  	<key>UILaunchScreen</key>
  	<dict/>
  	<key>UISupportedInterfaceOrientations</key>
+diff --git a/App/InstrumentSmartLayout.swift b/App/InstrumentSmartLayout.swift
+new file mode 100644
+index 0000000..f311789
+--- /dev/null
++++ b/App/InstrumentSmartLayout.swift
+@@ -0,0 +1,224 @@
++import CoreGraphics
++import Foundation
++import UIKit
++
++/// 智能排版（1.35.7）：给自定义仪表做「先自动摆好，再让人手调」的排版引擎。
++///
++/// 规则是确定性的——同一套图层每次排出来一模一样，不会每次点一下位置都变。
++/// 思路：
++/// 1. 先把 CarPlay 小窗当成禁区（B 档），剩下的画面切成「上 / 下 / 左 / 右」几块空闲带；
++/// 2. 挑面积最大的一块当主区；
++/// 3. 按「速度 → 时间 → 时长 → 文字 → 徽标 → 图片 → 圆环」的阅读优先级依次落位；
++/// 4. 每个图层落位时都做一次重叠检测，撞上了就往下让、再不行就缩小一档，绝不叠字。
++enum InstrumentSmartLayout {
++
++    /// 整套重排：用于「智能排版」按钮、新建皮肤、载入没有坐标的旧皮肤。
++    static func reflow(_ theme: InstrumentTheme, includeHidden: Bool = false) -> InstrumentTheme {
++        let out = theme
++        let canvas = canvasSize(of: theme)
++        let window = out.customDashboard ? windowRect(theme, canvas) : nil
++        let main = freeBands(canvas, window).max(by: { $0.width * $0.height < $1.width * $1.height })
++            ?? CGRect(x: 16, y: 12, width: canvas.width - 32, height: canvas.height - 24)
++
++        var blocked: [CGRect] = []
++        if let window { blocked.append(window.insetBy(dx: 8, dy: 8)) }
++        var stackTop = main.minY + main.height * 0.42
++        var clockBottom = main.minY
++
++        for kind in order {
++            for index in out.layers.indices where out.layers[index].kind == kind {
++                if out.layers[index].hidden && !includeHidden { continue }
++                var layer = out.layers[index]
++                if kind == .speed { layer.fontSize = Double(fontSizeForHero(main: main, canvas: canvas)) }
++                let (box, fit) = place(layer, main: main, canvas: canvas, blocked: &blocked,
++                                       stackTop: &stackTop, clockBottom: &clockBottom)
++                if fit < 1 {
++                    layer.scale = layer.scale * Double(fit)
++                    if layer.kind.usesFont { layer.fontSize = layer.fontSize * Double(fit) }
++                }
++                layer.x = Double(box.midX / canvas.width)
++                layer.y = Double(box.midY / canvas.height)
++                out.layers[index] = layer
++            }
++        }
++        out.updatedAt = Date()
++        return out
++    }
++
++    /// 只摆一个新加进来的图层：已有的图层都当已占位，不动车主手调过的位置。
++    static func place(_ layer: InstrumentThemeLayer, in theme: InstrumentTheme) -> InstrumentThemeLayer {
++        var out = theme
++        let canvas = canvasSize(of: theme)
++        let window = out.customDashboard ? windowRect(theme, canvas) : nil
++        let main = freeBands(canvas, window).max(by: { $0.width * $0.height < $1.width * $1.height })
++            ?? CGRect(x: 16, y: 12, width: canvas.width - 32, height: canvas.height - 24)
++
++        var blocked: [CGRect] = []
++        if let window { blocked.append(window.insetBy(dx: 8, dy: 8)) }
++        for other in out.layers where other.id != layer.id && !other.hidden {
++            blocked.append(box(for: other, canvas: canvas).insetBy(dx: -6, dy: -6))
++        }
++        var stackTop = main.minY + main.height * 0.42
++        for other in out.layers where other.id != layer.id && !other.hidden && other.kind == .text {
++            stackTop = max(stackTop, box(for: other, canvas: canvas).maxY + 10)
++        }
++        var clockBottom = main.minY
++        for other in out.layers where other.id != layer.id && !other.hidden && other.kind == .clock {
++            clockBottom = max(clockBottom, box(for: other, canvas: canvas).maxY)
++        }
++        var placed = layer
++        if placed.kind == .speed { placed.fontSize = Double(fontSizeForHero(main: main, canvas: canvas)) }
++        let (box, fit) = place(placed, main: main, canvas: canvas, blocked: &blocked,
++                               stackTop: &stackTop, clockBottom: &clockBottom)
++        if fit < 1 {
++            placed.scale = placed.scale * Double(fit)
++            if placed.kind.usesFont { placed.fontSize = placed.fontSize * Double(fit) }
++        }
++        placed.x = Double(box.midX / canvas.width)
++        placed.y = Double(box.midY / canvas.height)
++        return placed
++    }
++
++    // MARK: - 内部
++
++    /// 阅读优先级：车主最常看的东西先占好位置。
++    private static let order: [InstrumentThemeLayerKind] =
++        [.speed, .clock, .rideTime, .text, .badge, .image, .ring]
++
++    private static func canvasSize(of theme: InstrumentTheme) -> CGSize {
++        CGSize(width: max(320, CGFloat(theme.canvasWidth)), height: max(240, CGFloat(theme.canvasHeight)))
++    }
++
++    private static func windowRect(_ theme: InstrumentTheme, _ canvas: CGSize) -> CGRect {
++        let r = theme.windowRect
++        return CGRect(x: r.minX * canvas.width, y: r.minY * canvas.height,
++                      width: r.width * canvas.width, height: r.height * canvas.height)
++    }
++
++    /// 小窗外围的空闲带（左上原点，像素）。
++    private static func freeBands(_ canvas: CGSize, _ window: CGRect?) -> [CGRect] {
++        let edge: CGFloat = 14
++        guard let w = window else {
++            return [CGRect(x: 0, y: 0, width: canvas.width, height: canvas.height).insetBy(dx: edge, dy: edge)]
++        }
++        var bands: [CGRect] = []
++        if w.minY > 40 { bands.append(CGRect(x: 0, y: 0, width: canvas.width, height: w.minY - 8)) }
++        if canvas.height - w.maxY > 40 {
++            bands.append(CGRect(x: 0, y: w.maxY + 8, width: canvas.width, height: canvas.height - w.maxY - 8))
++        }
++        if w.minX > 40 { bands.append(CGRect(x: 0, y: 0, width: w.minX - 8, height: canvas.height)) }
++        if canvas.width - w.maxX > 40 {
++            bands.append(CGRect(x: w.maxX + 8, y: 0, width: canvas.width - w.maxX - 8, height: canvas.height))
++        }
++        return bands.map { $0.insetBy(dx: edge, dy: edge) }.filter { $0.width > 60 && $0.height > 36 }
++    }
++
++    private static func box(for layer: InstrumentThemeLayer, canvas: CGSize) -> CGRect {
++        let size = estimatedSize(layer, canvas: canvas)
++        return CGRect(x: CGFloat(layer.x) * canvas.width - size.width / 2,
++                      y: CGFloat(layer.y) * canvas.height - size.height / 2,
++                      width: size.width, height: size.height)
++    }
++
++    private static func estimatedSize(_ layer: InstrumentThemeLayer, canvas: CGSize) -> CGSize {
++        let base = canvas.width / 1024
++        let scale = base * CGFloat(max(0.05, layer.scale))
++        let font = CGFloat(max(6, layer.fontSize)) * base
++        switch layer.kind {
++        case .speed:
++            return CGSize(width: font * 1.95, height: font * 1.2)
++        case .clock, .rideTime:
++            return CGSize(width: font * 2.4, height: font * 1.25)
++        case .text:
++            let count = CGFloat(max(1, layer.text.count))
++            return CGSize(width: min(560, font * count * 0.98), height: font * 1.35)
++        case .badge:
++            let count = CGFloat(max(1, layer.text.count))
++            return CGSize(width: min(420, font * count * 0.98) + 26 * scale, height: font * 1.5)
++        case .ring:
++            return CGSize(width: 240 * scale, height: 240 * scale)
++        case .image:
++            if let image = InstrumentThemeStore.image(named: layer.assetName), image.size.width > 1 {
++                return CGSize(width: image.size.width * scale, height: image.size.height * scale)
++            }
++            return CGSize(width: 170 * scale, height: 170 * scale)
++        }
++    }
++
++    private static func fontSizeForHero(main: CGRect, canvas: CGSize) -> CGFloat {
++        let base = canvas.width / 1024
++        let target = min(main.height * 0.55, 150 / base)
++        return max(48, min(150, target))
++    }
++
++    /// 落位：先按种类挑一个「设计上合理」的锚点，撞上了就往下/往右让，最后才缩小。
++    private static func place(_ layer: InstrumentThemeLayer, main: CGRect, canvas: CGSize,
++                              blocked: inout [CGRect], stackTop: inout CGFloat,
++                              clockBottom: inout CGFloat) -> (CGRect, CGFloat) {
++        let candidate = layer
++        let natural = estimatedSize(candidate, canvas: canvas)
++        var size = natural
++        var fit: CGFloat = 1
++        for _ in 0..<3 {
++            let anchors = anchorPoints(for: candidate.kind, main: main, size: size,
++                                       stackTop: stackTop, clockBottom: clockBottom)
++            for anchor in anchors {
++                let rect = CGRect(x: anchor.x - size.width / 2, y: anchor.y - size.height / 2,
++                                  width: size.width, height: size.height)
++                guard main.insetBy(dx: -2, dy: -2).contains(rect) else { continue }
++                if blocked.contains(where: { $0.intersects(rect) }) { continue }
++                blocked.append(rect.insetBy(dx: -8, dy: -6))
++                switch candidate.kind {
++                case .clock: clockBottom = max(clockBottom, rect.maxY)
++                case .text: stackTop = max(stackTop, rect.maxY + 12)
++                default: break
++                }
++                return (rect, fit)
++            }
++            fit *= 0.82
++            size = CGSize(width: natural.width * fit, height: natural.height * fit)
++        }
++        // 实在放不下：塞在主区右下角，至少不叠在别人身上。
++        let fallback = CGRect(x: main.maxX - size.width, y: main.maxY - size.height,
++                              width: size.width, height: size.height)
++        blocked.append(fallback)
++        return (fallback, fit)
++    }
++
++    private static func anchorPoints(for kind: InstrumentThemeLayerKind, main: CGRect, size: CGSize,
++                                     stackTop: CGFloat, clockBottom: CGFloat) -> [CGPoint] {
++        let right = main.maxX - size.width / 2 - 8
++        let left = main.minX + size.width / 2 + 8
++        var points: [CGPoint] = []
++        switch kind {
++        case .speed:
++            points = [CGPoint(x: main.midX, y: main.minY + main.height * 0.40),
++                      CGPoint(x: main.midX, y: main.midY),
++                      CGPoint(x: main.midX, y: main.minY + main.height * 0.28)]
++        case .clock:
++            points = [CGPoint(x: right, y: main.minY + size.height / 2 + 6),
++                      CGPoint(x: right, y: main.minY + size.height / 2 + 6 + size.height)]
++        case .rideTime:
++            let base = max(clockBottom, main.minY) + 14 + size.height / 2
++            points = [CGPoint(x: right, y: base),
++                      CGPoint(x: right, y: base + size.height + 8),
++                      CGPoint(x: left, y: main.minY + size.height / 2 + 6)]
++        case .text:
++            points = [CGPoint(x: left, y: stackTop + size.height / 2),
++                      CGPoint(x: left, y: stackTop + size.height * 2),
++                      CGPoint(x: main.midX, y: main.maxY - size.height)]
++        case .badge:
++            points = [CGPoint(x: left, y: main.minY + size.height / 2 + 6),
++                      CGPoint(x: left, y: main.minY + size.height * 2),
++                      CGPoint(x: main.midX, y: main.maxY - size.height)]
++        case .image:
++            points = [CGPoint(x: main.maxX - size.width / 2 - 10, y: main.maxY - size.height / 2 - 10),
++                      CGPoint(x: main.minX + size.width / 2 + 10, y: main.maxY - size.height / 2 - 10),
++                      CGPoint(x: main.midX, y: main.midY)]
++        case .ring:
++            points = [CGPoint(x: main.midX, y: main.minY + main.height * 0.40),
++                      CGPoint(x: main.midX, y: main.midY)]
++        }
++        return points
++    }
++}
 diff --git a/App/InstrumentTheme.swift b/App/InstrumentTheme.swift
 new file mode 100644
-index 0000000..eb6f60f
+index 0000000..60c8141
 --- /dev/null
 +++ b/App/InstrumentTheme.swift
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,452 @@
 +import CoreGraphics
 +import Foundation
 +import UIKit
@@ -238289,15 +238519,16 @@ index 0000000..eb6f60f
 +    }
 +
 +    /// 新建一套只有读数三件套的皮肤，车主一进来就能看出效果，再往上加东西。
++    /// 初始位置交给智能排版算，不是死的 0.16/0.42。
 +    static func starter(name: String = CWL("新皮肤")) -> InstrumentTheme {
-+        InstrumentTheme(name: name, layers: [
++        InstrumentSmartLayout.reflow(InstrumentTheme(name: name, layers: [
 +            InstrumentThemeLayer(kind: .speed, text: "", x: 0.16, y: 0.42, scale: 1.0, opacity: 1,
 +                                 fontSize: 96, colorHex: "#FFFFFF"),
 +            InstrumentThemeLayer(kind: .clock, text: "", x: 0.16, y: 0.72, scale: 1.0, opacity: 0.9,
 +                                 fontSize: 26, colorHex: "#FFFFFF"),
 +            InstrumentThemeLayer(kind: .rideTime, text: "", x: 0.16, y: 0.84, scale: 1.0, opacity: 0.9,
 +                                 fontSize: 22, colorHex: "#FFFFFF")
-+        ])
++        ]))
 +    }
 +}
 +
@@ -238634,10 +238865,10 @@ index 0000000..eb6f60f
 +}
 diff --git a/App/InstrumentThemeEditor.swift b/App/InstrumentThemeEditor.swift
 new file mode 100644
-index 0000000..d8b6996
+index 0000000..4714d30
 --- /dev/null
 +++ b/App/InstrumentThemeEditor.swift
-@@ -0,0 +1,569 @@
+@@ -0,0 +1,624 @@
 +import PhotosUI
 +import SwiftUI
 +import UIKit
@@ -238859,6 +239090,21 @@ index 0000000..d8b6996
 +                .padding(.horizontal, 10).padding(.vertical, 6)
 +                .background(Capsule().fill(Color.white.opacity(0.12)))
 +            }
++            Button {
++                theme = InstrumentSmartLayout.reflow(theme)
++                selection = theme.layers.first?.id
++                toast = CWL("已按最优分区自动排好，不满意可以继续手调")
++                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { toast = nil }
++            } label: {
++                HStack(spacing: 4) {
++                    Image(systemName: "wand.and.stars")
++                    Text(CWL("智能排版"))
++                }
++                .font(.system(size: 12, weight: .semibold))
++                .foregroundColor(HomeTheme.accent)
++                .padding(.horizontal, 10).padding(.vertical, 6)
++                .background(Capsule().fill(HomeTheme.accent.opacity(0.16)))
++            }
 +            ScrollView(.horizontal, showsIndicators: false) {
 +                HStack(spacing: 6) {
 +                    ForEach(theme.layers) { layer in
@@ -238887,6 +239133,7 @@ index 0000000..d8b6996
 +                if let layer = selectedLayer, let index = theme.layers.firstIndex(where: { $0.id == layer.id }) {
 +                    layerControls(index: index)
 +                }
++                smartLayoutControls
 +                customDashboardControls
 +                backgroundControls
 +                library
@@ -238961,6 +239208,36 @@ index 0000000..d8b6996
 +                Spacer()
 +                Text(String(format: "X %.2f · Y %.2f", theme.layers[index].x, theme.layers[index].y))
 +                    .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
++            }
++        }
++    }
++
++    private var smartLayoutControls: some View {
++        panel {
++            HStack {
++                Text(CWL("智能排版")).font(.system(size: 13, weight: .semibold))
++                    .foregroundColor(HomeTheme.primaryText)
++                Spacer()
++                Toggle(CWL("新增自动落位"), isOn: Binding(
++                    get: { smartLayoutOnAdd },
++                    set: { UserDefaults.standard.set($0, forKey: "instrumentSmartLayoutOnAdd") }))
++                    .font(.system(size: 11))
++                    .tint(HomeTheme.accent)
++            }
++            Text(CWL("程序会先把 CarPlay 小窗当禁区，把剩下画面切成几块空闲区，再按「速度 → 时间 → 时长 → 文字 → 徽标 → 图片 → 圆环」的阅读顺序依次落位，位置腾挪不开就自动缩一档，保证不叠字。排完照样能拖动、改字号，手调优先。"))
++                .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
++            Button {
++                theme = InstrumentSmartLayout.reflow(theme)
++                selection = theme.layers.first?.id
++                toast = CWL("已自动排版")
++                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { toast = nil }
++            } label: {
++                HStack(spacing: 5) {
++                    Image(systemName: "wand.and.stars")
++                    Text(CWL("一键重排全部图层"))
++                }
++                .font(.system(size: 12, weight: .semibold))
++                .foregroundColor(HomeTheme.accent)
 +            }
 +        }
 +    }
@@ -239121,6 +239398,11 @@ index 0000000..d8b6996
 +        }
 +    }
 +
++    /// 新增图层自动排版：默认开，车主嫌它多事可以在智能排版面板里关掉。
++    private var smartLayoutOnAdd: Bool {
++        (UserDefaults.standard.object(forKey: "instrumentSmartLayoutOnAdd") as? Bool) ?? true
++    }
++
 +    private func color(_ hex: String) -> Color {
 +        Color(InstrumentThemeRenderer.hexColor(hex))
 +    }
@@ -239136,6 +239418,9 @@ index 0000000..d8b6996
 +        case .badge: layer.fontSize = 22; layer.text = CWL("徽标"); layer.filled = true
 +        case .ring: layer.scale = 0.6
 +        case .image: showingPhotos = true
++        }
++        if smartLayoutOnAdd, layer.kind != .image {
++            layer = InstrumentSmartLayout.place(layer, in: theme)
 +        }
 +        theme.layers.append(layer)
 +        selection = layer.id
@@ -239199,6 +239484,7 @@ index 0000000..d8b6996
 +            } else {
 +                var layer = InstrumentThemeLayer(kind: .image)
 +                layer.assetName = name
++                if smartLayoutOnAdd { layer = InstrumentSmartLayout.place(layer, in: theme) }
 +                theme.layers.append(layer)
 +                selection = layer.id
 +            }
@@ -240876,7 +241162,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..8d402ee 100644
+index 2f2605b..f5b3d30 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -242192,7 +242478,7 @@ index 2f2605b..8d402ee 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.35.6 · 上游 1.2.2 底座 · 自定义仪表 + 解码卡死超时自愈 + 首帧 8 秒主动重建 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.35.7 · 上游 1.2.2 底座 · 自定义仪表 + 智能排版 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -243216,7 +243502,7 @@ index 2f2605b..8d402ee 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.35.6（上游 1.2.2 底座 · 自定义仪表 + 解码超时自愈 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.35.7（上游 1.2.2 底座 · 自定义仪表 + 智能排版 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -249810,10 +250096,10 @@ index 9495404..983f8e6 100644
              self.address = address
              since = now
 diff --git a/TDSCarKit.xcodeproj/project.pbxproj b/TDSCarKit.xcodeproj/project.pbxproj
-index 46f47fc..b9955af 100644
+index 46f47fc..59d5ce5 100644
 --- a/TDSCarKit.xcodeproj/project.pbxproj
 +++ b/TDSCarKit.xcodeproj/project.pbxproj
-@@ -1,5 +1,25 @@
+@@ -1,5 +1,27 @@
  // !$*UTF8*$!
  { archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
 +9323BDF2A33A0C593E1BCCBE = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/InstrumentVideoSession.swift"; sourceTree = "<group>"; };
@@ -249834,19 +250120,21 @@ index 46f47fc..b9955af 100644
 +AA17C0DE5A1B2C3D4E5F6203 = { isa = PBXBuildFile; fileRef = AA17C0DE5A1B2C3D4E5F6103; };
 +AA17C0DE5A1B2C3D4E5F6104 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/InstrumentThemeEditor.swift"; sourceTree = "<group>"; };
 +AA17C0DE5A1B2C3D4E5F6204 = { isa = PBXBuildFile; fileRef = AA17C0DE5A1B2C3D4E5F6104; };
++AA17C0DE5A1B2C3D4E5F6105 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/InstrumentSmartLayout.swift"; sourceTree = "<group>"; };
++AA17C0DE5A1B2C3D4E5F6205 = { isa = PBXBuildFile; fileRef = AA17C0DE5A1B2C3D4E5F6105; };
 +1CF8E2DD021F378CF542A5CE = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/WiFiAutoStartService.swift"; sourceTree = "<group>"; };
 +16F7692D9184B775A7C379AC = { isa = PBXBuildFile; fileRef = 1CF8E2DD021F378CF542A5CE; };
  F8C532AB68AFF926B0A07732 = { isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = App/CarLinkDirect.xcconfig; sourceTree = "<group>"; };
  5AE3FD3B152F054D10D2D79D = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "App/ANTBMSClient.swift"; sourceTree = "<group>"; };
  958FF5BA17BA9021F5076BFC = { isa = PBXBuildFile; fileRef = 5AE3FD3B152F054D10D2D79D; };
-@@ -420,8 +440,8 @@ D01FEE182D3F077E362BA5FF = { isa = PBXBuildFile; fileRef = 55909A6A1E98202347C97
+@@ -420,8 +442,8 @@ D01FEE182D3F077E362BA5FF = { isa = PBXBuildFile; fileRef = 55909A6A1E98202347C97
  937A01D863611CD7A85B6FE9 = { isa = PBXContainerItemProxy; containerPortal = 98F54143AB4E86B28C3AFEE0; proxyType = 1; remoteGlobalIDString = FAD79F600E79F84B420BD567; remoteInfo = ProjectionWidget; };
  A9181351A1FEE60D4A78323F = { isa = PBXTargetDependency; target = FAD79F600E79F84B420BD567; targetProxy = 937A01D863611CD7A85B6FE9; };
  FBDC4F23F93125BBEEAE800C = { isa = PBXGroup; name = Products; children = (38A007151ABE87CC01A5B6E9,D1FC3980C62A8D20F6C0FFF0,); sourceTree = "<group>"; };
 -64292B1C2B2E13EAD8788FC8 = { isa = PBXGroup; children = (F8C532AB68AFF926B0A07732,5AE3FD3B152F054D10D2D79D,75A37F601A1BC4418DBF5673,38D49F0CC1029D4F9F7F4714,88EE41E90E802F76407F8E4E,F17EB8379178EF804B1C9770,7363CE38FC2E2B8EC79091DD,EF380427ACDEC6B0D0675D84,0FC063C47C1B6FBDC0FB3C93,35AC37C3A96D5BCA42D4ABC8,4C1AE09B96606444A46AA132,1B7CC79EFBED7594F84DBD37,471318BE4FB1E576905FCEE3,EEA5EA14F4F25876D95A1285,C73ED9EB7064ACDBB2EF3041,10F20CB5269F7E50BBF0AE40,575E3399A1442CCAC5A79931,8C60B0AAF013CD73B180689D,3C241FB52D18614C66A83C76,2A431118C83F3A385F1D18E1,2E01C9AF3F846E022E03AA83,AA0499F93093983FF6EF795B,309C233AE8697475B9123BC8,736517016BB19AC2D3454E4D,B69F1EDD65F20FC84253458E,BF3A69A086EFDEE36CFCEF7B,A14BC9A1582FB7301EBA4EEC,020864086579988BC901BB0A,53BD38A08293BBCCBC182639,16E2A38BC8A7D4D0FB884AB6,18BA2B2B0F1312E3F3B8DBA2,7F9605296A9E8F64599C6D61,28AE99664256BB5FA05152BF,D0BCEE26D7B9EF8494002214,310D006E21AF0A5A0E892256,365B14675545777F49E6D95C,43A08A842E89C864862B3AB0,F302364D1E77D9D54EC0F40E,57D600127F8DC0C4A189ACFA,E30D50BBF7886F5970CD182B,407F1ACC8B10A55383C83DBD,006CE173AA11C4647C3777A8,BF9238B57F26421F0EB43E52,DBCCF07385222BF0451F5D41,AD9E2489FC88299405766913,59DB484630DAD05A9DD9EA6F,710754EDDB93961D8CFD06B0,5C4C6396ACA4BF2F7A461A6E,5EACFBA67C89F5CE7A02AA47,8982CA0173BC2F588EB49872,1AFB73A7060D2C461C2D576E,76F0F63800CD36DF81031A9C,C089B0803DC520FEE0CF4268,7C81FB8DD341A898AB74E919,9964F6127E8CCD4F4737BF55,A747175283970EB7B76D6D22,EB0FA6D30B72FDE676A40881,F2BB160E136AC572CF8DB69A,C5D2105AF31552EE5133BC3D,07F56AF5C64640432F486F25,3BD1454AEC0C62BC619F529A,364FE2A30DCCDEAF6DAE1687,20D1B2651E00E520C5660692,6AF3F2E542AC14DF20A41F8A,C53F2C997F39A9F76F0FDF26,48E1C9F471B51889D986E066,E9D368B6A679BA4668F1A3B6,D6983BA5CA7041AE8981B978,DEC19CAD520E08B9025FBBEF,446985517F2000438E8369C2,8A6CDF4C2209C45D2B9ABED0,D82241C28583A4603932C5D9,3B8A259E5115414794B60110,43E373FACA7D137BB0E474DF,060F57C531851BF81A6A2D68,354FC70B8CB0A837B12B807B,4B70235FFE972F257D61E968,6E16358245C1D6E4C9ECD5FA,B374C20AACA7AAE5D44C7088,ABBA65B5037C443EA066A8BF,9A0F10BEFD88498D2C5AA47D,448273F1404163A99FD345D3,DDB5FDB8F612C6BD718868E2,540D88237CAB16CDD3903843,7BAEDF1212F9D1065D1112FF,B5981FAF46062A6323066CC1,D81C00A6973F944302FCC28C,F1F1006A6933CF59351244FE,B04FAD42C897506E681468AD,C7B31E891FEC1C2725ED015B,15C6BB68729B79CB1589593B,E1742C549D25653794782E49,AF4E75D0DF5D29DA39F7DA99,D69FD1F200ECE2D7FA951B51,0DB07374C0552052BA7F7854,8D464BD62D730B97B6762067,5224C86BD8E16022D2A3D1FE,ACC80758578A02AD860CB092,68B4F6085F6F6B8A83B6C48B,24D25E3C50CC9A0575E5FF1D,1E01738CFB87BC0126A2372B,83325D1BB00AFF80B480E04F,524FD5835DE1E773246C7CEA,F1DFF5C89446FB55ABE66E51,A128EE7B1D5AC4CEE859F163,17B3EB806DBE30F1C4F760CB,37B8B7F26FB5067B3B3ACD95,C9F89B7E1AD4F9FE63CB7E8F,09F048A709DA9CFA3D1320E5,B9C8B2C6E289B5F2B798A6A7,F230DB663E0D3F31C76C36A6,ED168F9C2FC66F4BD2ED9CB5,DD59F7CEAA11A9F216DD527A,A4689365BB4AD4293C361613,D3F8C56D7B6DEA9C9CA53610,29C0B88DFD31A3CB69BAF601,1C1816364EE73AD87BF627E7,ACC1561DF69FBE51F3219461,35A0CC3E8F23C3EB816A0AB0,2DEC945B188F585D6BE0F4D2,5B44E63C988BDC4F5B5026B9,8D5DFF775EA46C6E23AA28B5,0F5C1FCAA17FA67FE2BE494F,FD01B522CF927B62CC738785,18C6E806A6C11F650900F11C,19642C7F07AF7B07E88B9323,42F88476143CBFB20B9DD4DF,5D07B3D0A4D991604F15F108,623E748ACDB32B46F1EF2D64,BD74B9ADA42AB5190BABF2E0,064D1D18BF37A576BECF3C4B,E7E0634DF08F36C3C9857CF9,1939436FECE25437CD60CE70,BB5A36F50B5119C32B4EE880,00A0C20040DCA5532095169E,CAD66983B64BEC8DADD8923B,7CF469AB54702446B6BF13AC,45BE0A1C381E4F8275DE7820,F6435B399F5E60698031F973,03A399B4CF757EDF5A78682C,47C4FCFA62BA572FE1052B2D,87FFE54C18A05756BB93EB6B,D3EB1828C13154329A3439A1,B82F10ACE286FC5DB4218F3A,51E68E2CF1E438F7A69C1F7F,80F0CD187C5DB6C728E0F7AE,1F6016C51C4785796B4E10AE,859470A011D4A8B6FB3F33E3,2B360251B98E5544AA2BE480,CE88A7095BF805A25364474C,C45AC415A1D962848010FAC1,98FF31CE96596741B0A7A233,5C19D1AF920BB7BB9DDAB5C5,22621929CC1224A7E38CB420,3C7DF7D7BDBE0E190CA358F3,4C15547F7887F6D8488371E6,4B40B47C25CC3D6FEBC90E8D,628D8A061D4436A93C79A6B2,6FDD82CF05C6EB37A51B866C,C8B768A00E2B6A84702F2D49,EAF705621FFD3715639DD39D,A463F1790232D91FE430CB66,94C09502D8BCE582091447F6,0C62FC291D945B322D112CB8,AF752662F5CAF2EA82D4BA88,75E81123FE07B05287A2894B,B1A0375891B9144FB9714900,223EEAD835A8EB0DEE6C9168,EF58C9479E75E06BDA321A90,664C31BA46CF1D5E3B64D435,51E6C9F1887BA490821729AC,0D9E496F6FDD084D2475F032,6142600AECCA0915480B6338,9C22523C685FF3D5D1E5DEBD,A757D2EA9A7DF7472DF8C55E,77EA498A0CBD1F760370C8D4,A47EA3482803B5D87BFD2E97,001061EDE9D1B1FF88C6E546,E6F318F2887324E3221684BE,A2AC7DC45475145DBFE5D529,D29CE20CF3401A92EB17FE18,826A5AE3BFE61047AD29D186,BC37FA0EF48A970C0777A23F,39D3BE9150540F5D61B41B57,F48D25BAC4CEE8E3D9EEE809,D375F986AE5D63D109F991F4,A33FB53A017233DD47C5812B,3685E330EC5277A9DD5661C6,5A1F811B0DC9A96F978455CA,46E4BADCEF8F26094DC69573,B7D11415117DB22F1FD0E7C7,13A9B1D07347DFB43BF7AF76,E50F0AABE5161B90A1D45AD0,417360ACCEA4223C331717C8,20713B3F12BAE41349E87E21,D273BA948CEFC704CA4DB862,D66C7A0A13E285F4C84C1702,7F62C7EEED3589BE160259CF,ACB31989DEFDA7AD460566C2,99138BA80FE1CAD8AF247B19,DBD8F5BFBF4F8E9725C385C2,55909A6A1E98202347C97F73,2DDD2D3B41FCF6938437F557,FBDC4F23F93125BBEEAE800C,); sourceTree = "<group>"; };
 -BCE16DD0260827ECF338C787 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (958FF5BA17BA9021F5076BFC,265C2C116740E45DFC9D9495,EC5EA7011BEF58B18D6A1BA1,82A602F72884956279B3793B,75A29E53D8539252B3301E6E,5622E6B0FD20B264F6535DB5,55285D4FEF6F81A4317B6BCF,9AA8500AA5EED0F288E24FE1,2AE030B914AB3EEFD7FB90F9,BF8116F0ECCF3A7B5A7C0913,8ED8630B5F751E9E253B8A33,4BAFB765520A7471B8BEB550,4BAE9BD8B0499B80AB53221C,E930864F8105F55C8A988836,65631E3A1D532315BF74BA9C,D1C0F3DD0BE894216FC7E7D7,2E2D3509DE30136BB95409EE,65EE858BFD0D425464E00224,D2676E130914CC24D8F8495F,29680D33479C1BE4B907411D,D5F722C234FD02B9199E678C,7A12C5073BE43DBF1CE86212,E7B3E750AD649D7C96776BD4,F0F1C5D8AC4CAE64731A1680,F18EC0E491B6E27F5FB2FFCA,4EC2B9A0957C0C7BA4C4D577,6BB9C3DC6569F7413ED60B27,E01EB6CB915B5F55F78F8DB6,D3B8F6FD49FB4AC811675FEB,DAC57CAB226C43889CCD6542,C28F3BF3E86C225EF1674892,522867B08B71605E8B22365C,DB6F6BDAE700D674C935F5AE,249D282FF3D3857CFD4E5831,88819006C6AE755ACE0765C8,FD04C6B75D83204140C4DEEA,F246E88AD9A41DA75C9F5603,6E7EE7FB98644E17B9B835D1,77AD1547F7D14E8D2D16E895,6BE4625BC22399F400DD002A,C1EFD02EC52400D0F9D0F2B9,3DBFE793B5100C2405F6923E,C35F753156421FAE22B55915,3A2DD857D1CCC8A23FE24251,0EC86F455714F97754ED72C4,A3BC836AF3CEF11BA90F2319,F90C39E2DA435FDF145B07B2,C7A174E819B459F0D654F47A,B0F7F29CABA964486116F990,A33DCF06B0314050AC3C460A,E49AB1A0ED048567272F13FA,C2ADF284FA9D0952838462A3,BBACEEDD3FAC2D125FB455A3,2C723BCDFA68DAEA2601F5AA,BDE18E8B8C1BF326BB185671,D94B32D7DE2A5019DAD562DB,F610801BF987C04B2012B8C9,F23DE4DB12695CE16D459521,131430C6B0DCC43DDBA29FCD,B21423E8894281A9047B53A4,CA610B987E15A19399379396,BE27C1336410F70E90F0F8CE,64576F6B578385AC20CCF3BF,394A6E7658BC366D0F1CA38A,38811CA28378E6A4820813DC,787B68294EBA398040FCE3F1,73708DB94B38AB7D108A63DC,CD4250E1A7179BD83AB266F0,D744F7E2D389F2EDD11BB55F,55A7E0B7940EAEF2E0237322,9A097874780AA7E68815E02D,079634291B71E30321F84CCA,D92B5F9C85296A150E0844E1,1A105685347FC75EEF80FFAE,43112985E0A8F7FAAB956A9E,E30B5264FB459950C8F64D8F,317280AA587980E347998259,A77236DFEF0F54D93D1A8A28,F69FAE2620A2AB69BF58D59D,620DCDDB3466AE26B48AB796,873B4C557F0381B65A32D82E,2F46714EC3434CDA72C65CEF,949E085901C32E97E1FD8C36,F981D54C81AFEB10623F8DF2,878C53DFB771A8B34DE36F21,9DC61C66646BBB14BE84E746,2A62092D5FAB7508B5E75585,20981E104E400F63191A9A75,5FDCD9371D3BE4233F4BCBEA,88C07C68A7CFD386DB471AF9,BF8C88925F55D6937482C442,30F7745BF5098E070909D287,7E96AD8A0902263D7707A076,B20A67F92DC2085EAF74C6EC,AC2CFFA14E8CBCC8860E186D,CFFF499B0043ACDE1259D620,6A82F2E753F8B86493494074,2E904020E8E77A43CFEEA89D,354330CE6A98B2498BB64931,7D5C38AAD75E95261497533A,93BC0FF284CF430B7271C283,A159C5AA85A023F1605FAF1E,9140DE44B47D11023645E54B,A2191A91912A864C38C9C072,8653C67B0BF58B87B4646354,F4BDA7C2F1E7D2C73B383739,3E993C6802C1E33EC03EFBC5,730B870D238ACB7DE86259A1,DC252697E3998D64E371B3A9,A6127BC903C45E3E7E63D719,CCD50B59430F3ED40C0C53B1,48D03194E4C0021D8C102B6C,8425FAC398B1222CB88A9042,A9DDBA2899C281474474D15B,DE9CAF6EAE8A9EEE38B602D4,5731981ECDAF108184A64D8B,789B8206C755811BD1748770,B82B6A511CB6BF69986E8CD7,8966B13A60366EE2C1E71807,4FC96E6A3FE1F6C1864D8385,7036F64842CC09961F46F758,479C9B20E12A51FB78B1E04E,8B08C56FB6991764C6574839,91D70C6A0CBCCD71F54D3D1E,E050E568671940D795497CB7,C7BDFD07D58F971294CBEDB9,3990EE49B5F26A136F51FF7D,CA489F012425FC11B66E8129,E2F31B51350741E76CBC4DA2,384F3C020C86C71C0269A52B,F7EA28E10FA5E3F8AE73DF73,C70EBB13A3C39F5BBDE1DE67,E5D56875602B0C596B265BE1,FE01084CEB497994015749A8,310CFE6B88A722787ACE1B04,C5CE66648AB6FEA53FE840E5,AAF58C02F5FD991DFB3EC445,4626356C9660C43CE54B03DB,B479E8589C81A6E0FCCECF58,4976B4A9F0878D05235B8235,B5B434AD4F05645F253C008F,EDAC5556C6071F0093A60F84,4065697FCDB4CA7352A7A089,89F31E4B8DEBE519FDAB7F8E,EDC6BD7E515D6B2527A50752,3E458D48F80DE06C2AB85CEC,C6AE8C03C98228F330B650E2,348FEA5C55E0A4DA9640E5EB,66A95F3B5FC23F92E51835C8,AF83C12E670EB2652F3304DB,970E396ECBF0930F4759910B,AE59D2900DA2CF5DD6213423,1DFBB42814BEF5C2E09CA0E0,C0AF378DC6FD2A0BFCD12158,391CDD8430BE8B39EC436A3D,1FA15643DDFDBF502F4427D4,7122E8DC9AADD5D6872C8F9D,DA7766BE1286DCDB1EF22675,7336D7B16D57F0FF98604238,1487E133716D8F9F747CC825,1ABCA4796D5819B1F07F73A7,928C639A0266F05A55F99737,DB9C648BCA90C578F3191478,4AD9E5E0E2567117436435D1,64FA68787E3FF96C50ADFECA,D2727AB0337EE94879B53188,1295C99B088FC4C77ECE56E0,151D8C6D40F3D169A422259D,347D0B4563E800C4844F2942,D30F0EE9C566C24C098AB772,126D439CD3046DC754086477,C11216AB77BE4AAC26F428B4,2AD4CB8F61CAF801CA8F8E0A,A18B9DFB86043150E2D85A29,4CE616E30E7A07ADE97D630E,6C481DFFDB041100E5D7964C,EC702A5026C375B5C001D904,08372A6889FA534DBA21968A,479AAD320AD81938B54B772C,8799F5BE9E3195879D0DFBF6,25C6A5EDB9C7A8CB59B0E58B,7E55F26578D4D1E0C0C2E163,C11EAA42F81C18B8A871166C,A832188289ED338B16B3392F,2C52B041514B4856111B37A0,2E38E5A49506A08D7EFECE18,); runOnlyForDeploymentPostprocessing = 0; };
-+64292B1C2B2E13EAD8788FC8 = { isa = PBXGroup; children = (F8C532AB68AFF926B0A07732,5AE3FD3B152F054D10D2D79D,75A37F601A1BC4418DBF5673,38D49F0CC1029D4F9F7F4714,88EE41E90E802F76407F8E4E,F17EB8379178EF804B1C9770,7363CE38FC2E2B8EC79091DD,EF380427ACDEC6B0D0675D84,0FC063C47C1B6FBDC0FB3C93,35AC37C3A96D5BCA42D4ABC8,4C1AE09B96606444A46AA132,1B7CC79EFBED7594F84DBD37,471318BE4FB1E576905FCEE3,EEA5EA14F4F25876D95A1285,C73ED9EB7064ACDBB2EF3041,10F20CB5269F7E50BBF0AE40,575E3399A1442CCAC5A79931,8C60B0AAF013CD73B180689D,3C241FB52D18614C66A83C76,2A431118C83F3A385F1D18E1,2E01C9AF3F846E022E03AA83,AA0499F93093983FF6EF795B,309C233AE8697475B9123BC8,736517016BB19AC2D3454E4D,B69F1EDD65F20FC84253458E,BF3A69A086EFDEE36CFCEF7B,A14BC9A1582FB7301EBA4EEC,020864086579988BC901BB0A,53BD38A08293BBCCBC182639,16E2A38BC8A7D4D0FB884AB6,18BA2B2B0F1312E3F3B8DBA2,7F9605296A9E8F64599C6D61,28AE99664256BB5FA05152BF,D0BCEE26D7B9EF8494002214,310D006E21AF0A5A0E892256,365B14675545777F49E6D95C,43A08A842E89C864862B3AB0,F302364D1E77D9D54EC0F40E,57D600127F8DC0C4A189ACFA,E30D50BBF7886F5970CD182B,407F1ACC8B10A55383C83DBD,006CE173AA11C4647C3777A8,BF9238B57F26421F0EB43E52,DBCCF07385222BF0451F5D41,AD9E2489FC88299405766913,59DB484630DAD05A9DD9EA6F,710754EDDB93961D8CFD06B0,5C4C6396ACA4BF2F7A461A6E,5EACFBA67C89F5CE7A02AA47,8982CA0173BC2F588EB49872,1AFB73A7060D2C461C2D576E,76F0F63800CD36DF81031A9C,C089B0803DC520FEE0CF4268,7C81FB8DD341A898AB74E919,9964F6127E8CCD4F4737BF55,A747175283970EB7B76D6D22,EB0FA6D30B72FDE676A40881,F2BB160E136AC572CF8DB69A,C5D2105AF31552EE5133BC3D,07F56AF5C64640432F486F25,3BD1454AEC0C62BC619F529A,364FE2A30DCCDEAF6DAE1687,20D1B2651E00E520C5660692,6AF3F2E542AC14DF20A41F8A,C53F2C997F39A9F76F0FDF26,48E1C9F471B51889D986E066,E9D368B6A679BA4668F1A3B6,D6983BA5CA7041AE8981B978,DEC19CAD520E08B9025FBBEF,446985517F2000438E8369C2,8A6CDF4C2209C45D2B9ABED0,D82241C28583A4603932C5D9,3B8A259E5115414794B60110,43E373FACA7D137BB0E474DF,060F57C531851BF81A6A2D68,354FC70B8CB0A837B12B807B,4B70235FFE972F257D61E968,6E16358245C1D6E4C9ECD5FA,B374C20AACA7AAE5D44C7088,ABBA65B5037C443EA066A8BF,9A0F10BEFD88498D2C5AA47D,448273F1404163A99FD345D3,DDB5FDB8F612C6BD718868E2,540D88237CAB16CDD3903843,7BAEDF1212F9D1065D1112FF,B5981FAF46062A6323066CC1,D81C00A6973F944302FCC28C,F1F1006A6933CF59351244FE,B04FAD42C897506E681468AD,C7B31E891FEC1C2725ED015B,15C6BB68729B79CB1589593B,E1742C549D25653794782E49,AF4E75D0DF5D29DA39F7DA99,D69FD1F200ECE2D7FA951B51,0DB07374C0552052BA7F7854,8D464BD62D730B97B6762067,5224C86BD8E16022D2A3D1FE,ACC80758578A02AD860CB092,68B4F6085F6F6B8A83B6C48B,24D25E3C50CC9A0575E5FF1D,1E01738CFB87BC0126A2372B,83325D1BB00AFF80B480E04F,524FD5835DE1E773246C7CEA,F1DFF5C89446FB55ABE66E51,A128EE7B1D5AC4CEE859F163,17B3EB806DBE30F1C4F760CB,37B8B7F26FB5067B3B3ACD95,C9F89B7E1AD4F9FE63CB7E8F,09F048A709DA9CFA3D1320E5,B9C8B2C6E289B5F2B798A6A7,F230DB663E0D3F31C76C36A6,ED168F9C2FC66F4BD2ED9CB5,DD59F7CEAA11A9F216DD527A,A4689365BB4AD4293C361613,D3F8C56D7B6DEA9C9CA53610,29C0B88DFD31A3CB69BAF601,1C1816364EE73AD87BF627E7,ACC1561DF69FBE51F3219461,35A0CC3E8F23C3EB816A0AB0,2DEC945B188F585D6BE0F4D2,5B44E63C988BDC4F5B5026B9,8D5DFF775EA46C6E23AA28B5,0F5C1FCAA17FA67FE2BE494F,FD01B522CF927B62CC738785,18C6E806A6C11F650900F11C,19642C7F07AF7B07E88B9323,42F88476143CBFB20B9DD4DF,5D07B3D0A4D991604F15F108,623E748ACDB32B46F1EF2D64,BD74B9ADA42AB5190BABF2E0,064D1D18BF37A576BECF3C4B,E7E0634DF08F36C3C9857CF9,1939436FECE25437CD60CE70,BB5A36F50B5119C32B4EE880,00A0C20040DCA5532095169E,CAD66983B64BEC8DADD8923B,7CF469AB54702446B6BF13AC,45BE0A1C381E4F8275DE7820,F6435B399F5E60698031F973,03A399B4CF757EDF5A78682C,47C4FCFA62BA572FE1052B2D,87FFE54C18A05756BB93EB6B,D3EB1828C13154329A3439A1,B82F10ACE286FC5DB4218F3A,51E68E2CF1E438F7A69C1F7F,80F0CD187C5DB6C728E0F7AE,1F6016C51C4785796B4E10AE,859470A011D4A8B6FB3F33E3,2B360251B98E5544AA2BE480,CE88A7095BF805A25364474C,C45AC415A1D962848010FAC1,98FF31CE96596741B0A7A233,5C19D1AF920BB7BB9DDAB5C5,22621929CC1224A7E38CB420,3C7DF7D7BDBE0E190CA358F3,4C15547F7887F6D8488371E6,4B40B47C25CC3D6FEBC90E8D,628D8A061D4436A93C79A6B2,6FDD82CF05C6EB37A51B866C,C8B768A00E2B6A84702F2D49,EAF705621FFD3715639DD39D,A463F1790232D91FE430CB66,94C09502D8BCE582091447F6,0C62FC291D945B322D112CB8,AF752662F5CAF2EA82D4BA88,75E81123FE07B05287A2894B,B1A0375891B9144FB9714900,223EEAD835A8EB0DEE6C9168,EF58C9479E75E06BDA321A90,664C31BA46CF1D5E3B64D435,51E6C9F1887BA490821729AC,0D9E496F6FDD084D2475F032,6142600AECCA0915480B6338,9C22523C685FF3D5D1E5DEBD,A757D2EA9A7DF7472DF8C55E,77EA498A0CBD1F760370C8D4,A47EA3482803B5D87BFD2E97,001061EDE9D1B1FF88C6E546,E6F318F2887324E3221684BE,A2AC7DC45475145DBFE5D529,D29CE20CF3401A92EB17FE18,826A5AE3BFE61047AD29D186,BC37FA0EF48A970C0777A23F,39D3BE9150540F5D61B41B57,F48D25BAC4CEE8E3D9EEE809,D375F986AE5D63D109F991F4,A33FB53A017233DD47C5812B,3685E330EC5277A9DD5661C6,5A1F811B0DC9A96F978455CA,46E4BADCEF8F26094DC69573,B7D11415117DB22F1FD0E7C7,13A9B1D07347DFB43BF7AF76,E50F0AABE5161B90A1D45AD0,417360ACCEA4223C331717C8,20713B3F12BAE41349E87E21,D273BA948CEFC704CA4DB862,D66C7A0A13E285F4C84C1702,7F62C7EEED3589BE160259CF,ACB31989DEFDA7AD460566C2,99138BA80FE1CAD8AF247B19,DBD8F5BFBF4F8E9725C385C2,55909A6A1E98202347C97F73,2DDD2D3B41FCF6938437F557,AA17C0DE5A1B2C3D4E5F6101,AA17C0DE5A1B2C3D4E5F6102,AA17C0DE5A1B2C3D4E5F6103,AA17C0DE5A1B2C3D4E5F6104,FBDC4F23F93125BBEEAE800C,); sourceTree = "<group>"; };
-+BCE16DD0260827ECF338C787 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (958FF5BA17BA9021F5076BFC,265C2C116740E45DFC9D9495,EC5EA7011BEF58B18D6A1BA1,82A602F72884956279B3793B,75A29E53D8539252B3301E6E,5622E6B0FD20B264F6535DB5,55285D4FEF6F81A4317B6BCF,9AA8500AA5EED0F288E24FE1,2AE030B914AB3EEFD7FB90F9,BF8116F0ECCF3A7B5A7C0913,8ED8630B5F751E9E253B8A33,4BAFB765520A7471B8BEB550,4BAE9BD8B0499B80AB53221C,E930864F8105F55C8A988836,65631E3A1D532315BF74BA9C,D1C0F3DD0BE894216FC7E7D7,2E2D3509DE30136BB95409EE,65EE858BFD0D425464E00224,D2676E130914CC24D8F8495F,29680D33479C1BE4B907411D,D5F722C234FD02B9199E678C,7A12C5073BE43DBF1CE86212,E7B3E750AD649D7C96776BD4,F0F1C5D8AC4CAE64731A1680,F18EC0E491B6E27F5FB2FFCA,4EC2B9A0957C0C7BA4C4D577,6BB9C3DC6569F7413ED60B27,E01EB6CB915B5F55F78F8DB6,D3B8F6FD49FB4AC811675FEB,DAC57CAB226C43889CCD6542,C28F3BF3E86C225EF1674892,522867B08B71605E8B22365C,DB6F6BDAE700D674C935F5AE,249D282FF3D3857CFD4E5831,88819006C6AE755ACE0765C8,FD04C6B75D83204140C4DEEA,F246E88AD9A41DA75C9F5603,6E7EE7FB98644E17B9B835D1,77AD1547F7D14E8D2D16E895,6BE4625BC22399F400DD002A,C1EFD02EC52400D0F9D0F2B9,3DBFE793B5100C2405F6923E,C35F753156421FAE22B55915,3A2DD857D1CCC8A23FE24251,0EC86F455714F97754ED72C4,A3BC836AF3CEF11BA90F2319,F90C39E2DA435FDF145B07B2,C7A174E819B459F0D654F47A,B0F7F29CABA964486116F990,A33DCF06B0314050AC3C460A,E49AB1A0ED048567272F13FA,C2ADF284FA9D0952838462A3,BBACEEDD3FAC2D125FB455A3,2C723BCDFA68DAEA2601F5AA,BDE18E8B8C1BF326BB185671,D94B32D7DE2A5019DAD562DB,F610801BF987C04B2012B8C9,F23DE4DB12695CE16D459521,131430C6B0DCC43DDBA29FCD,B21423E8894281A9047B53A4,CA610B987E15A19399379396,BE27C1336410F70E90F0F8CE,64576F6B578385AC20CCF3BF,394A6E7658BC366D0F1CA38A,38811CA28378E6A4820813DC,787B68294EBA398040FCE3F1,73708DB94B38AB7D108A63DC,CD4250E1A7179BD83AB266F0,D744F7E2D389F2EDD11BB55F,55A7E0B7940EAEF2E0237322,9A097874780AA7E68815E02D,079634291B71E30321F84CCA,D92B5F9C85296A150E0844E1,1A105685347FC75EEF80FFAE,43112985E0A8F7FAAB956A9E,E30B5264FB459950C8F64D8F,317280AA587980E347998259,A77236DFEF0F54D93D1A8A28,F69FAE2620A2AB69BF58D59D,620DCDDB3466AE26B48AB796,873B4C557F0381B65A32D82E,2F46714EC3434CDA72C65CEF,949E085901C32E97E1FD8C36,F981D54C81AFEB10623F8DF2,878C53DFB771A8B34DE36F21,9DC61C66646BBB14BE84E746,2A62092D5FAB7508B5E75585,20981E104E400F63191A9A75,5FDCD9371D3BE4233F4BCBEA,88C07C68A7CFD386DB471AF9,BF8C88925F55D6937482C442,30F7745BF5098E070909D287,7E96AD8A0902263D7707A076,B20A67F92DC2085EAF74C6EC,AC2CFFA14E8CBCC8860E186D,CFFF499B0043ACDE1259D620,6A82F2E753F8B86493494074,2E904020E8E77A43CFEEA89D,354330CE6A98B2498BB64931,7D5C38AAD75E95261497533A,93BC0FF284CF430B7271C283,A159C5AA85A023F1605FAF1E,9140DE44B47D11023645E54B,A2191A91912A864C38C9C072,8653C67B0BF58B87B4646354,F4BDA7C2F1E7D2C73B383739,3E993C6802C1E33EC03EFBC5,730B870D238ACB7DE86259A1,DC252697E3998D64E371B3A9,A6127BC903C45E3E7E63D719,CCD50B59430F3ED40C0C53B1,48D03194E4C0021D8C102B6C,8425FAC398B1222CB88A9042,A9DDBA2899C281474474D15B,DE9CAF6EAE8A9EEE38B602D4,5731981ECDAF108184A64D8B,789B8206C755811BD1748770,B82B6A511CB6BF69986E8CD7,8966B13A60366EE2C1E71807,4FC96E6A3FE1F6C1864D8385,7036F64842CC09961F46F758,479C9B20E12A51FB78B1E04E,8B08C56FB6991764C6574839,91D70C6A0CBCCD71F54D3D1E,E050E568671940D795497CB7,C7BDFD07D58F971294CBEDB9,3990EE49B5F26A136F51FF7D,CA489F012425FC11B66E8129,E2F31B51350741E76CBC4DA2,384F3C020C86C71C0269A52B,F7EA28E10FA5E3F8AE73DF73,C70EBB13A3C39F5BBDE1DE67,E5D56875602B0C596B265BE1,FE01084CEB497994015749A8,310CFE6B88A722787ACE1B04,C5CE66648AB6FEA53FE840E5,AAF58C02F5FD991DFB3EC445,4626356C9660C43CE54B03DB,B479E8589C81A6E0FCCECF58,4976B4A9F0878D05235B8235,B5B434AD4F05645F253C008F,EDAC5556C6071F0093A60F84,4065697FCDB4CA7352A7A089,89F31E4B8DEBE519FDAB7F8E,EDC6BD7E515D6B2527A50752,3E458D48F80DE06C2AB85CEC,C6AE8C03C98228F330B650E2,348FEA5C55E0A4DA9640E5EB,66A95F3B5FC23F92E51835C8,AF83C12E670EB2652F3304DB,970E396ECBF0930F4759910B,AE59D2900DA2CF5DD6213423,1DFBB42814BEF5C2E09CA0E0,C0AF378DC6FD2A0BFCD12158,391CDD8430BE8B39EC436A3D,1FA15643DDFDBF502F4427D4,7122E8DC9AADD5D6872C8F9D,DA7766BE1286DCDB1EF22675,7336D7B16D57F0FF98604238,1487E133716D8F9F747CC825,1ABCA4796D5819B1F07F73A7,928C639A0266F05A55F99737,DB9C648BCA90C578F3191478,4AD9E5E0E2567117436435D1,64FA68787E3FF96C50ADFECA,D2727AB0337EE94879B53188,1295C99B088FC4C77ECE56E0,151D8C6D40F3D169A422259D,347D0B4563E800C4844F2942,D30F0EE9C566C24C098AB772,126D439CD3046DC754086477,C11216AB77BE4AAC26F428B4,2AD4CB8F61CAF801CA8F8E0A,A18B9DFB86043150E2D85A29,4CE616E30E7A07ADE97D630E,6C481DFFDB041100E5D7964C,EC702A5026C375B5C001D904,08372A6889FA534DBA21968A,479AAD320AD81938B54B772C,8799F5BE9E3195879D0DFBF6,25C6A5EDB9C7A8CB59B0E58B,7E55F26578D4D1E0C0C2E163,C11EAA42F81C18B8A871166C,A832188289ED338B16B3392F,2C52B041514B4856111B37A0,2E38E5A49506A08D7EFECE18,8A2B201D020288F5967CE235,4DE0C805EDB79BC02A0B77AF,BE4B23EFAB2AC8D72DD641D3,8DF602E22447F4F810164663,16F7692D9184B775A7C379AC,AA17C0DE5A1B2C3D4E5F6002,AA17C0DE5A1B2C3D4E5F6201,AA17C0DE5A1B2C3D4E5F6202,AA17C0DE5A1B2C3D4E5F6203,AA17C0DE5A1B2C3D4E5F6204,); runOnlyForDeploymentPostprocessing = 0; };
++64292B1C2B2E13EAD8788FC8 = { isa = PBXGroup; children = (F8C532AB68AFF926B0A07732,5AE3FD3B152F054D10D2D79D,75A37F601A1BC4418DBF5673,38D49F0CC1029D4F9F7F4714,88EE41E90E802F76407F8E4E,F17EB8379178EF804B1C9770,7363CE38FC2E2B8EC79091DD,EF380427ACDEC6B0D0675D84,0FC063C47C1B6FBDC0FB3C93,35AC37C3A96D5BCA42D4ABC8,4C1AE09B96606444A46AA132,1B7CC79EFBED7594F84DBD37,471318BE4FB1E576905FCEE3,EEA5EA14F4F25876D95A1285,C73ED9EB7064ACDBB2EF3041,10F20CB5269F7E50BBF0AE40,575E3399A1442CCAC5A79931,8C60B0AAF013CD73B180689D,3C241FB52D18614C66A83C76,2A431118C83F3A385F1D18E1,2E01C9AF3F846E022E03AA83,AA0499F93093983FF6EF795B,309C233AE8697475B9123BC8,736517016BB19AC2D3454E4D,B69F1EDD65F20FC84253458E,BF3A69A086EFDEE36CFCEF7B,A14BC9A1582FB7301EBA4EEC,020864086579988BC901BB0A,53BD38A08293BBCCBC182639,16E2A38BC8A7D4D0FB884AB6,18BA2B2B0F1312E3F3B8DBA2,7F9605296A9E8F64599C6D61,28AE99664256BB5FA05152BF,D0BCEE26D7B9EF8494002214,310D006E21AF0A5A0E892256,365B14675545777F49E6D95C,43A08A842E89C864862B3AB0,F302364D1E77D9D54EC0F40E,57D600127F8DC0C4A189ACFA,E30D50BBF7886F5970CD182B,407F1ACC8B10A55383C83DBD,006CE173AA11C4647C3777A8,BF9238B57F26421F0EB43E52,DBCCF07385222BF0451F5D41,AD9E2489FC88299405766913,59DB484630DAD05A9DD9EA6F,710754EDDB93961D8CFD06B0,5C4C6396ACA4BF2F7A461A6E,5EACFBA67C89F5CE7A02AA47,8982CA0173BC2F588EB49872,1AFB73A7060D2C461C2D576E,76F0F63800CD36DF81031A9C,C089B0803DC520FEE0CF4268,7C81FB8DD341A898AB74E919,9964F6127E8CCD4F4737BF55,A747175283970EB7B76D6D22,EB0FA6D30B72FDE676A40881,F2BB160E136AC572CF8DB69A,C5D2105AF31552EE5133BC3D,07F56AF5C64640432F486F25,3BD1454AEC0C62BC619F529A,364FE2A30DCCDEAF6DAE1687,20D1B2651E00E520C5660692,6AF3F2E542AC14DF20A41F8A,C53F2C997F39A9F76F0FDF26,48E1C9F471B51889D986E066,E9D368B6A679BA4668F1A3B6,D6983BA5CA7041AE8981B978,DEC19CAD520E08B9025FBBEF,446985517F2000438E8369C2,8A6CDF4C2209C45D2B9ABED0,D82241C28583A4603932C5D9,3B8A259E5115414794B60110,43E373FACA7D137BB0E474DF,060F57C531851BF81A6A2D68,354FC70B8CB0A837B12B807B,4B70235FFE972F257D61E968,6E16358245C1D6E4C9ECD5FA,B374C20AACA7AAE5D44C7088,ABBA65B5037C443EA066A8BF,9A0F10BEFD88498D2C5AA47D,448273F1404163A99FD345D3,DDB5FDB8F612C6BD718868E2,540D88237CAB16CDD3903843,7BAEDF1212F9D1065D1112FF,B5981FAF46062A6323066CC1,D81C00A6973F944302FCC28C,F1F1006A6933CF59351244FE,B04FAD42C897506E681468AD,C7B31E891FEC1C2725ED015B,15C6BB68729B79CB1589593B,E1742C549D25653794782E49,AF4E75D0DF5D29DA39F7DA99,D69FD1F200ECE2D7FA951B51,0DB07374C0552052BA7F7854,8D464BD62D730B97B6762067,5224C86BD8E16022D2A3D1FE,ACC80758578A02AD860CB092,68B4F6085F6F6B8A83B6C48B,24D25E3C50CC9A0575E5FF1D,1E01738CFB87BC0126A2372B,83325D1BB00AFF80B480E04F,524FD5835DE1E773246C7CEA,F1DFF5C89446FB55ABE66E51,A128EE7B1D5AC4CEE859F163,17B3EB806DBE30F1C4F760CB,37B8B7F26FB5067B3B3ACD95,C9F89B7E1AD4F9FE63CB7E8F,09F048A709DA9CFA3D1320E5,B9C8B2C6E289B5F2B798A6A7,F230DB663E0D3F31C76C36A6,ED168F9C2FC66F4BD2ED9CB5,DD59F7CEAA11A9F216DD527A,A4689365BB4AD4293C361613,D3F8C56D7B6DEA9C9CA53610,29C0B88DFD31A3CB69BAF601,1C1816364EE73AD87BF627E7,ACC1561DF69FBE51F3219461,35A0CC3E8F23C3EB816A0AB0,2DEC945B188F585D6BE0F4D2,5B44E63C988BDC4F5B5026B9,8D5DFF775EA46C6E23AA28B5,0F5C1FCAA17FA67FE2BE494F,FD01B522CF927B62CC738785,18C6E806A6C11F650900F11C,19642C7F07AF7B07E88B9323,42F88476143CBFB20B9DD4DF,5D07B3D0A4D991604F15F108,623E748ACDB32B46F1EF2D64,BD74B9ADA42AB5190BABF2E0,064D1D18BF37A576BECF3C4B,E7E0634DF08F36C3C9857CF9,1939436FECE25437CD60CE70,BB5A36F50B5119C32B4EE880,00A0C20040DCA5532095169E,CAD66983B64BEC8DADD8923B,7CF469AB54702446B6BF13AC,45BE0A1C381E4F8275DE7820,F6435B399F5E60698031F973,03A399B4CF757EDF5A78682C,47C4FCFA62BA572FE1052B2D,87FFE54C18A05756BB93EB6B,D3EB1828C13154329A3439A1,B82F10ACE286FC5DB4218F3A,51E68E2CF1E438F7A69C1F7F,80F0CD187C5DB6C728E0F7AE,1F6016C51C4785796B4E10AE,859470A011D4A8B6FB3F33E3,2B360251B98E5544AA2BE480,CE88A7095BF805A25364474C,C45AC415A1D962848010FAC1,98FF31CE96596741B0A7A233,5C19D1AF920BB7BB9DDAB5C5,22621929CC1224A7E38CB420,3C7DF7D7BDBE0E190CA358F3,4C15547F7887F6D8488371E6,4B40B47C25CC3D6FEBC90E8D,628D8A061D4436A93C79A6B2,6FDD82CF05C6EB37A51B866C,C8B768A00E2B6A84702F2D49,EAF705621FFD3715639DD39D,A463F1790232D91FE430CB66,94C09502D8BCE582091447F6,0C62FC291D945B322D112CB8,AF752662F5CAF2EA82D4BA88,75E81123FE07B05287A2894B,B1A0375891B9144FB9714900,223EEAD835A8EB0DEE6C9168,EF58C9479E75E06BDA321A90,664C31BA46CF1D5E3B64D435,51E6C9F1887BA490821729AC,0D9E496F6FDD084D2475F032,6142600AECCA0915480B6338,9C22523C685FF3D5D1E5DEBD,A757D2EA9A7DF7472DF8C55E,77EA498A0CBD1F760370C8D4,A47EA3482803B5D87BFD2E97,001061EDE9D1B1FF88C6E546,E6F318F2887324E3221684BE,A2AC7DC45475145DBFE5D529,D29CE20CF3401A92EB17FE18,826A5AE3BFE61047AD29D186,BC37FA0EF48A970C0777A23F,39D3BE9150540F5D61B41B57,F48D25BAC4CEE8E3D9EEE809,D375F986AE5D63D109F991F4,A33FB53A017233DD47C5812B,3685E330EC5277A9DD5661C6,5A1F811B0DC9A96F978455CA,46E4BADCEF8F26094DC69573,B7D11415117DB22F1FD0E7C7,13A9B1D07347DFB43BF7AF76,E50F0AABE5161B90A1D45AD0,417360ACCEA4223C331717C8,20713B3F12BAE41349E87E21,D273BA948CEFC704CA4DB862,D66C7A0A13E285F4C84C1702,7F62C7EEED3589BE160259CF,ACB31989DEFDA7AD460566C2,99138BA80FE1CAD8AF247B19,DBD8F5BFBF4F8E9725C385C2,55909A6A1E98202347C97F73,2DDD2D3B41FCF6938437F557,AA17C0DE5A1B2C3D4E5F6101,AA17C0DE5A1B2C3D4E5F6102,AA17C0DE5A1B2C3D4E5F6103,AA17C0DE5A1B2C3D4E5F6104,AA17C0DE5A1B2C3D4E5F6105,FBDC4F23F93125BBEEAE800C,); sourceTree = "<group>"; };
++BCE16DD0260827ECF338C787 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (958FF5BA17BA9021F5076BFC,265C2C116740E45DFC9D9495,EC5EA7011BEF58B18D6A1BA1,82A602F72884956279B3793B,75A29E53D8539252B3301E6E,5622E6B0FD20B264F6535DB5,55285D4FEF6F81A4317B6BCF,9AA8500AA5EED0F288E24FE1,2AE030B914AB3EEFD7FB90F9,BF8116F0ECCF3A7B5A7C0913,8ED8630B5F751E9E253B8A33,4BAFB765520A7471B8BEB550,4BAE9BD8B0499B80AB53221C,E930864F8105F55C8A988836,65631E3A1D532315BF74BA9C,D1C0F3DD0BE894216FC7E7D7,2E2D3509DE30136BB95409EE,65EE858BFD0D425464E00224,D2676E130914CC24D8F8495F,29680D33479C1BE4B907411D,D5F722C234FD02B9199E678C,7A12C5073BE43DBF1CE86212,E7B3E750AD649D7C96776BD4,F0F1C5D8AC4CAE64731A1680,F18EC0E491B6E27F5FB2FFCA,4EC2B9A0957C0C7BA4C4D577,6BB9C3DC6569F7413ED60B27,E01EB6CB915B5F55F78F8DB6,D3B8F6FD49FB4AC811675FEB,DAC57CAB226C43889CCD6542,C28F3BF3E86C225EF1674892,522867B08B71605E8B22365C,DB6F6BDAE700D674C935F5AE,249D282FF3D3857CFD4E5831,88819006C6AE755ACE0765C8,FD04C6B75D83204140C4DEEA,F246E88AD9A41DA75C9F5603,6E7EE7FB98644E17B9B835D1,77AD1547F7D14E8D2D16E895,6BE4625BC22399F400DD002A,C1EFD02EC52400D0F9D0F2B9,3DBFE793B5100C2405F6923E,C35F753156421FAE22B55915,3A2DD857D1CCC8A23FE24251,0EC86F455714F97754ED72C4,A3BC836AF3CEF11BA90F2319,F90C39E2DA435FDF145B07B2,C7A174E819B459F0D654F47A,B0F7F29CABA964486116F990,A33DCF06B0314050AC3C460A,E49AB1A0ED048567272F13FA,C2ADF284FA9D0952838462A3,BBACEEDD3FAC2D125FB455A3,2C723BCDFA68DAEA2601F5AA,BDE18E8B8C1BF326BB185671,D94B32D7DE2A5019DAD562DB,F610801BF987C04B2012B8C9,F23DE4DB12695CE16D459521,131430C6B0DCC43DDBA29FCD,B21423E8894281A9047B53A4,CA610B987E15A19399379396,BE27C1336410F70E90F0F8CE,64576F6B578385AC20CCF3BF,394A6E7658BC366D0F1CA38A,38811CA28378E6A4820813DC,787B68294EBA398040FCE3F1,73708DB94B38AB7D108A63DC,CD4250E1A7179BD83AB266F0,D744F7E2D389F2EDD11BB55F,55A7E0B7940EAEF2E0237322,9A097874780AA7E68815E02D,079634291B71E30321F84CCA,D92B5F9C85296A150E0844E1,1A105685347FC75EEF80FFAE,43112985E0A8F7FAAB956A9E,E30B5264FB459950C8F64D8F,317280AA587980E347998259,A77236DFEF0F54D93D1A8A28,F69FAE2620A2AB69BF58D59D,620DCDDB3466AE26B48AB796,873B4C557F0381B65A32D82E,2F46714EC3434CDA72C65CEF,949E085901C32E97E1FD8C36,F981D54C81AFEB10623F8DF2,878C53DFB771A8B34DE36F21,9DC61C66646BBB14BE84E746,2A62092D5FAB7508B5E75585,20981E104E400F63191A9A75,5FDCD9371D3BE4233F4BCBEA,88C07C68A7CFD386DB471AF9,BF8C88925F55D6937482C442,30F7745BF5098E070909D287,7E96AD8A0902263D7707A076,B20A67F92DC2085EAF74C6EC,AC2CFFA14E8CBCC8860E186D,CFFF499B0043ACDE1259D620,6A82F2E753F8B86493494074,2E904020E8E77A43CFEEA89D,354330CE6A98B2498BB64931,7D5C38AAD75E95261497533A,93BC0FF284CF430B7271C283,A159C5AA85A023F1605FAF1E,9140DE44B47D11023645E54B,A2191A91912A864C38C9C072,8653C67B0BF58B87B4646354,F4BDA7C2F1E7D2C73B383739,3E993C6802C1E33EC03EFBC5,730B870D238ACB7DE86259A1,DC252697E3998D64E371B3A9,A6127BC903C45E3E7E63D719,CCD50B59430F3ED40C0C53B1,48D03194E4C0021D8C102B6C,8425FAC398B1222CB88A9042,A9DDBA2899C281474474D15B,DE9CAF6EAE8A9EEE38B602D4,5731981ECDAF108184A64D8B,789B8206C755811BD1748770,B82B6A511CB6BF69986E8CD7,8966B13A60366EE2C1E71807,4FC96E6A3FE1F6C1864D8385,7036F64842CC09961F46F758,479C9B20E12A51FB78B1E04E,8B08C56FB6991764C6574839,91D70C6A0CBCCD71F54D3D1E,E050E568671940D795497CB7,C7BDFD07D58F971294CBEDB9,3990EE49B5F26A136F51FF7D,CA489F012425FC11B66E8129,E2F31B51350741E76CBC4DA2,384F3C020C86C71C0269A52B,F7EA28E10FA5E3F8AE73DF73,C70EBB13A3C39F5BBDE1DE67,E5D56875602B0C596B265BE1,FE01084CEB497994015749A8,310CFE6B88A722787ACE1B04,C5CE66648AB6FEA53FE840E5,AAF58C02F5FD991DFB3EC445,4626356C9660C43CE54B03DB,B479E8589C81A6E0FCCECF58,4976B4A9F0878D05235B8235,B5B434AD4F05645F253C008F,EDAC5556C6071F0093A60F84,4065697FCDB4CA7352A7A089,89F31E4B8DEBE519FDAB7F8E,EDC6BD7E515D6B2527A50752,3E458D48F80DE06C2AB85CEC,C6AE8C03C98228F330B650E2,348FEA5C55E0A4DA9640E5EB,66A95F3B5FC23F92E51835C8,AF83C12E670EB2652F3304DB,970E396ECBF0930F4759910B,AE59D2900DA2CF5DD6213423,1DFBB42814BEF5C2E09CA0E0,C0AF378DC6FD2A0BFCD12158,391CDD8430BE8B39EC436A3D,1FA15643DDFDBF502F4427D4,7122E8DC9AADD5D6872C8F9D,DA7766BE1286DCDB1EF22675,7336D7B16D57F0FF98604238,1487E133716D8F9F747CC825,1ABCA4796D5819B1F07F73A7,928C639A0266F05A55F99737,DB9C648BCA90C578F3191478,4AD9E5E0E2567117436435D1,64FA68787E3FF96C50ADFECA,D2727AB0337EE94879B53188,1295C99B088FC4C77ECE56E0,151D8C6D40F3D169A422259D,347D0B4563E800C4844F2942,D30F0EE9C566C24C098AB772,126D439CD3046DC754086477,C11216AB77BE4AAC26F428B4,2AD4CB8F61CAF801CA8F8E0A,A18B9DFB86043150E2D85A29,4CE616E30E7A07ADE97D630E,6C481DFFDB041100E5D7964C,EC702A5026C375B5C001D904,08372A6889FA534DBA21968A,479AAD320AD81938B54B772C,8799F5BE9E3195879D0DFBF6,25C6A5EDB9C7A8CB59B0E58B,7E55F26578D4D1E0C0C2E163,C11EAA42F81C18B8A871166C,A832188289ED338B16B3392F,2C52B041514B4856111B37A0,2E38E5A49506A08D7EFECE18,8A2B201D020288F5967CE235,4DE0C805EDB79BC02A0B77AF,BE4B23EFAB2AC8D72DD641D3,8DF602E22447F4F810164663,16F7692D9184B775A7C379AC,AA17C0DE5A1B2C3D4E5F6002,AA17C0DE5A1B2C3D4E5F6201,AA17C0DE5A1B2C3D4E5F6202,AA17C0DE5A1B2C3D4E5F6203,AA17C0DE5A1B2C3D4E5F6204,AA17C0DE5A1B2C3D4E5F6205,); runOnlyForDeploymentPostprocessing = 0; };
  0189424A5A60FED329FA868E = { isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (716E9590E60B3AFA6E62BF18,89029290C8728D04A4CEE9C2,A39309C4376B4D66A5739C05,BFDC2FDA4BF764B4BFA78C09,CF4760C211203FF788F9CDBE,D19948CBF71A0A0E915BCE96,938807265B14843B0403495C,888D6F672462898E1F5643A1,16FA076CDBEDC6E5B3293D6C,14C866B464ACD82FA31161E5,BB1F0347B427CFBDC9729FF5,C08D83D56B3946822B60E6E0,ACAEDEA16659277FB27C1A4A,2C205A7868D17655A7F700CA,); runOnlyForDeploymentPostprocessing = 0; };
  0E6FAB9AA189FD55595B10C2 = { isa = XCLocalSwiftPackageReference; relativePath = Vendor/OpenCfMotoKit; };
  18D9A94CBA7D2290443AC29A = { isa = XCSwiftPackageProductDependency; package = 0E6FAB9AA189FD55595B10C2; productName = OpenCfMotoCore; };
