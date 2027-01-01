@@ -247042,7 +247042,7 @@ index 3f93be4..cab16db 100644
      private var checkingDisplaySince: TimeInterval?
      private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
-index d71f102..ccdbc06 100644
+index d71f102..3defb45 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -15,7 +15,7 @@
@@ -247050,7 +247050,7 @@ index d71f102..ccdbc06 100644
  	<string>APPL</string>
  	<key>CFBundleShortVersionString</key>
 -	<string>1.2.2</string>
-+	<string>1.35.1</string>
++	<string>1.35.2</string>
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
@@ -247059,7 +247059,7 @@ index d71f102..ccdbc06 100644
  	</array>
  	<key>CFBundleVersion</key>
 -	<string>30</string>
-+	<string>40</string>
++	<string>41</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -249780,7 +249780,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..e5e2efc 100644
+index 2f2605b..f8baaf6 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -250164,7 +250164,7 @@ index 2f2605b..e5e2efc 100644
 -    private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
 +    private let wifiAutoStartSwitch = UISwitch()
 +    /// v33 修订n：日志里打的构建标识，一眼看出装的是哪一版。
-+    static let buildStamp = "nd-40"
++    static let buildStamp = "nd-41"
 +
 +    /// 主界面可选的无极车型：一个车型 = 一个协议档 + 一组官方配色。
 +    private static let homeVehicles: [HomeVehicleOption] = [
@@ -251096,7 +251096,7 @@ index 2f2605b..e5e2efc 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.35.1 · 上游 1.2.2 底座 · 自定义仪表（皮肤铺满 + CarPlay 小窗）+ 自动投屏/续投 + 蓝牙共享配置 + 皮肤图层编辑器 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.35.2 · 上游 1.2.2 底座 · 自定义仪表（皮肤铺满 + CarPlay 小窗）+ 自动投屏/续投 + 蓝牙共享配置 + 皮肤图层编辑器 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -252115,7 +252115,7 @@ index 2f2605b..e5e2efc 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.35.1（上游 1.2.2 底座 · 自定义仪表 + 自动续投 + 蓝牙共享 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.35.2（上游 1.2.2 底座 · 自定义仪表 + 自动续投 + 蓝牙共享 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
