@@ -238177,7 +238177,7 @@ index d71f102..66125aa 100644
  	<key>UISupportedInterfaceOrientations</key>
 diff --git a/App/InstrumentSmartLayout.swift b/App/InstrumentSmartLayout.swift
 new file mode 100644
-index 0000000..f311789
+index 0000000..54239c6
 --- /dev/null
 +++ b/App/InstrumentSmartLayout.swift
 @@ -0,0 +1,224 @@
@@ -238197,7 +238197,7 @@ index 0000000..f311789
 +
 +    /// 整套重排：用于「智能排版」按钮、新建皮肤、载入没有坐标的旧皮肤。
 +    static func reflow(_ theme: InstrumentTheme, includeHidden: Bool = false) -> InstrumentTheme {
-+        let out = theme
++        var out = theme
 +        let canvas = canvasSize(of: theme)
 +        let window = out.customDashboard ? windowRect(theme, canvas) : nil
 +        let main = freeBands(canvas, window).max(by: { $0.width * $0.height < $1.width * $1.height })
@@ -238230,7 +238230,7 @@ index 0000000..f311789
 +
 +    /// 只摆一个新加进来的图层：已有的图层都当已占位，不动车主手调过的位置。
 +    static func place(_ layer: InstrumentThemeLayer, in theme: InstrumentTheme) -> InstrumentThemeLayer {
-+        var out = theme
++        let out = theme
 +        let canvas = canvasSize(of: theme)
 +        let window = out.customDashboard ? windowRect(theme, canvas) : nil
 +        let main = freeBands(canvas, window).max(by: { $0.width * $0.height < $1.width * $1.height })
