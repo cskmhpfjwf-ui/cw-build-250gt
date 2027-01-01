@@ -236600,7 +236600,7 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 69a1d99..cbff52b 100644
+index 69a1d99..68bae53 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,11 +19,17 @@ struct CfmotoProfile: Equatable {
@@ -237115,7 +237115,9 @@ index 69a1d99..cbff52b 100644
 +                                        try voge.sendEmptyVideoReply()
 +                                        skipped += 1
 +                                    }
-+                                }
+                                 }
+-                                if !respondsToEveryPull { try conn.waitForH264Request() }
+-                                nextFrame = ProcessInfo.processInfo.systemUptime + interval
 +                                var quick: H264EncodedFrame?
 +                                if active, let image = currentLatest() {
 +                                    quick = encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
@@ -237151,18 +237153,16 @@ index 69a1d99..cbff52b 100644
 +                                    }
 +                                } else {
 +                                    Thread.sleep(forTimeInterval: 0.01)
-                                 }
--                                if !respondsToEveryPull { try conn.waitForH264Request() }
--                                nextFrame = ProcessInfo.processInfo.systemUptime + interval
++                                }
 +                                continue
-                             }
++                            }
 +                            let ready = queue.sync { latest != nil }
 +                            let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
 +                            if !ready || remaining > 0 {
 +                                if respondsToEveryPull { try conn.sendEmptyFrame() }
 +                                else { Thread.sleep(forTimeInterval: ready ? min(remaining, 0.04) : 0.05) }
 +                                continue
-+                            }
+                             }
 +                            if !respondsToEveryPull { try conn.waitForH264Request() }
 +                            nextFrame = ProcessInfo.processInfo.systemUptime + 1.0 / Double(effectiveFps)
                              guard active else { break }
@@ -237764,7 +237764,7 @@ index 69a1d99..cbff52b 100644
                              return
                          }
                          decoder?.invalidate()
-@@ -730,7 +852,6 @@ final class CfmotoOutput {
+@@ -730,57 +852,142 @@ final class CfmotoOutput {
                                  self.lock.withLock { self.decodeError = error }
                              })
                          waitingForIDR = false
@@ -237772,7 +237772,14 @@ index 69a1d99..cbff52b 100644
                      }
                      guard let decoder, !picture.isEmpty else { return }
                      try decoder.decode(AnnexB.lengthPrefixed(picture),
-@@ -742,17 +863,10 @@ final class CfmotoOutput {
+                         presentationTimeMicroseconds: Int64(ProcessInfo.processInfo.systemUptime * 1_000_000), isKeyframe: keyframe)
+-                    decoder.waitForFrames()
++                    guard decoder.waitForFrames(timeout: 1.5) else {
++                        throw TailingH264DecoderError.waitTimeout
++                    }
+                     let (image, error) = lock.withLock {
+                         defer { decoded = nil; decodeError = nil }
+                         return (decoded, decodeError)
                      }
                      if let error { throw error }
                      if let image {
@@ -237793,14 +237800,24 @@ index 69a1d99..cbff52b 100644
                          }
                      }
                  } catch {
-@@ -760,27 +874,109 @@ final class CfmotoOutput {
++                    // 解码超时说明这台解码器已经卡死：不能只作废它，还得把整条解码队列换掉，
++                    // 否则队列上那个永不到头的 wait 会把后面所有帧一起堵死（实车「再启动就一帧不送」）。
++                    let stuck = (error as? TailingH264DecoderError).map {
++                        if case .waitTimeout = $0 { return true } else { return false }
++                    } ?? false
+                     decoder?.invalidate()
                      decoder = nil
                      lock.withLock { decoded = nil; decodeError = nil }
                      waitingForIDR = true
 -                    discardStaleFrame()
-                     logCodecFailure("解码", error)
+-                    logCodecFailure("解码", error)
 -                    requestKeyframeAfterCooldown()
-+                    requestKeyframe()
++                    if stuck {
++                        recoverDecoder("解码 1.5 秒没出帧（解码器卡死）")
++                    } else {
++                        logCodecFailure("解码", error)
++                        requestKeyframe()
++                    }
                  }
              }
          }
@@ -237909,7 +237926,7 @@ index 69a1d99..cbff52b 100644
                      let stamp = CMTime(seconds: now, preferredTimescale: 1_000_000)
                      try encoder.encode(try fittedImage(image), presentationTime: stamp,
                                         forceKeyframe: forceKeyframe || lastKeyframe == -.infinity)
-@@ -789,38 +985,63 @@ final class CfmotoOutput {
+@@ -789,38 +996,63 @@ final class CfmotoOutput {
                          defer { encoded = nil }
                          return encoded
                      }
@@ -237987,7 +238004,7 @@ index 69a1d99..cbff52b 100644
              let buffer: CVPixelBuffer
              if let existing = scaledBuffer, scaledBufferSize == (width, height) {
                  buffer = existing
-@@ -836,31 +1057,90 @@ final class CfmotoOutput {
+@@ -836,31 +1068,90 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -238124,7 +238141,7 @@ index 3f93be4..cab16db 100644
      private var checkingDisplaySince: TimeInterval?
      private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
-index d71f102..195d7d6 100644
+index d71f102..156dca8 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -15,7 +15,7 @@
@@ -238132,7 +238149,7 @@ index d71f102..195d7d6 100644
  	<string>APPL</string>
  	<key>CFBundleShortVersionString</key>
 -	<string>1.2.2</string>
-+	<string>1.35.5</string>
++	<string>1.35.6</string>
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
@@ -238141,7 +238158,7 @@ index d71f102..195d7d6 100644
  	</array>
  	<key>CFBundleVersion</key>
 -	<string>30</string>
-+	<string>44</string>
++	<string>45</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -240859,7 +240876,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..de7d250 100644
+index 2f2605b..8d402ee 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -242175,7 +242192,7 @@ index 2f2605b..de7d250 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.35.5 · 上游 1.2.2 底座 · 自定义仪表（皮肤铺满 + CarPlay 小窗完整显示）+ 参数集先收后放 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.35.6 · 上游 1.2.2 底座 · 自定义仪表 + 解码卡死超时自愈 + 首帧 8 秒主动重建 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -243199,7 +243216,7 @@ index 2f2605b..de7d250 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.35.5（上游 1.2.2 底座 · 自定义仪表 + 小窗完整显示 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.35.6（上游 1.2.2 底座 · 自定义仪表 + 解码超时自愈 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -246654,6 +246671,51 @@ index a3ca8a4..6b857aa 100644
  }
  
  struct SettingsRow {
+diff --git a/App/TailingH264Decoder.swift b/App/TailingH264Decoder.swift
+index d13cd80..5b84617 100644
+--- a/App/TailingH264Decoder.swift
++++ b/App/TailingH264Decoder.swift
+@@ -107,8 +107,22 @@ final class TailingH264Decoder {
+     }
+ 
+     /// Called on the dedicated decode worker so VT cannot build an unbounded frame backlog.
+-    func waitForFrames() {
+-        if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
++    /// v35.6：必须带超时。实车出现过「停止投屏后再启动，第一帧喂进去
++    /// VTDecompressionSessionWaitForAsynchronousFrames 就再也不返回」，解码队列整条堵死，
++    /// 之后每一帧都被当成跳帧丢掉 —— 表现就是一帧都送不出、只能断电重启仪表。
++    /// 超时后立刻把这台解码器作废，由上层换新队列 + 新解码器重来。
++    @discardableResult
++    func waitForFrames(timeout: TimeInterval = 1.5) -> Bool {
++        guard let session else { return false }
++        let done = DispatchSemaphore(value: 0)
++        DispatchQueue.global(qos: .userInitiated).async {
++            VTDecompressionSessionWaitForAsynchronousFrames(session)
++            done.signal()
++        }
++        if done.wait(timeout: .now() + timeout) == .success { return true }
++        VTDecompressionSessionInvalidate(session)
++        self.session = nil
++        return false
+     }
+ 
+     func invalidate() {
+@@ -223,6 +237,7 @@ enum TailingH264DecoderError: LocalizedError {
+     case sampleBuffer(OSStatus)
+     case decode(OSStatus)
+     case invalidated
++    case waitTimeout
+ 
+     var errorDescription: String? {
+         switch self {
+@@ -235,6 +250,7 @@ enum TailingH264DecoderError: LocalizedError {
+         case .sampleBuffer(let code): CWL("创建视频样本失败（{1}）", [String(describing: code)])
+         case .decode(let code): CWL("VideoToolbox 解码失败（{1}）", [String(describing: code)])
+         case .invalidated: CWL("H.264 解码器已停止")
++        case .waitTimeout: CWL("解码 1.5 秒没出帧（解码器卡死，已作废重建）")
+         }
+     }
+ }
 diff --git a/App/TailingSocket.swift b/App/TailingSocket.swift
 index 1179902..4e7d433 100644
 --- a/App/TailingSocket.swift
@@ -246853,10 +246915,10 @@ index 0000000..b32b974
 \ No newline at end of file
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..842a87c
+index 0000000..13f11d4
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,2140 @@
+@@ -0,0 +1,2144 @@
 +import Foundation
 +
 +/// v33 修订p：仪表网段的公共存取（原来只藏在 CfmotoOutput.Session 里，private，别处拿不到）。
@@ -248475,15 +248537,19 @@ index 0000000..842a87c
 +                return
 +            }
 +            rounds += 1
-+            if rounds > 3 {
-+                timer.setEventHandler {}
-+                timer.cancel()
-+                self.alert("first-frame", "开流 12 秒仍未送出第一帧：仪表在等画面但编码端没出画，已停止重试关键帧；请检查仪表是否停在投屏页、CarPlay 是否已连上")
++            if rounds <= 1 {
++                self.alert("first-frame-retry", "开流 6 秒仍未送出第一帧：第 \(rounds) 次申请关键帧并重发画布参数")
++                self.onNeedKeyframe?()
++                self.refreshDisplayConfiguration()
 +                return
 +            }
-+            self.alert("first-frame-retry", "开流 6 秒仍未送出第一帧：第 \(rounds) 次申请关键帧并重发画布参数（不拆会话）")
-+            self.onNeedKeyframe?()
-+            self.refreshDisplayConfiguration()
++            // v35.6：实车「手动停止后再启动」时，申请关键帧完全没用——仪表在等画面、编码端没出画，
++            // 一直干等到 12 秒被仪表断开才重建，车主看到的就是「再启动投不上去，只能断电重启车」。
++            // 与其空耗，不如自己把会话拆了重来。
++            timer.setEventHandler {}
++            timer.cancel()
++            self.alert("first-frame-rebuild", "开流 8 秒仍无第一帧，申请关键帧无效：已主动拆掉本条会话重建（不再干等仪表 12 秒踢人）")
++            self.fail(TailingError.protocolFailure(CWL("开流 8 秒无第一帧，主动重建会话")))
 +        }
 +        condition.lock()
 +        if closed { condition.unlock(); timer.cancel(); timer.resume(); return }
