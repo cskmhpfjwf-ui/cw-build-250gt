@@ -236309,10 +236309,19 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 9faa522..3365ac0 100644
+index 9faa522..404d185 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
-@@ -91,6 +91,7 @@ final class CfmotoOutput {
+@@ -23,6 +23,8 @@ struct CfmotoProfile: Equatable {
+     var acknowledgesChannelAuth = false
+     var acknowledgesInstrumentLog = false
+     var requiresFreshVideoAfterCodecFailure = false
++    /// 24 款无极走旧 RV 通道标记（1.5.0 上游丢了这字段，车型档与协议自检要用）。
++    var legacyRV = false
+     /// 覆盖探测/身份回包里的 packageName（部分亿连车机只认特定包名）。
+     var packageOverride: String? = nil
+     var usesAdvancedEasyConnProfile = false
+@@ -91,6 +93,7 @@ final class CfmotoOutput {
          session?.enteringBackground()
      }
  
@@ -236320,7 +236329,7 @@ index 9faa522..3365ac0 100644
      func stop() {
          guard let previous = session else { return }
          session = nil
-@@ -145,6 +146,7 @@ final class CfmotoOutput {
+@@ -145,6 +148,7 @@ final class CfmotoOutput {
              profile.pxcVariant != .ufr150vvl
          }
          private var pendingUFRFrames: [CVPixelBuffer] = []
@@ -236328,7 +236337,7 @@ index 9faa522..3365ac0 100644
          private lazy var compositor = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
          private var lastKeyframe = -Double.infinity
          private var pullWatchdog = PullStallWatchdog()
-@@ -935,8 +937,8 @@ final class CfmotoOutput {
+@@ -935,8 +939,8 @@ final class CfmotoOutput {
                  translationX: (CGFloat(width) - scaled.extent.width) / 2,
                  y: (CGFloat(height) - scaled.extent.height) / 2))
              let bounds = CGRect(x: 0, y: 0, width: width, height: height)
