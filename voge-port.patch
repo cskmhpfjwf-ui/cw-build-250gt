@@ -238334,7 +238334,7 @@ index 3f93be4..cab16db 100644
      private var checkingDisplaySince: TimeInterval?
      private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
-index d71f102..396cd68 100644
+index d71f102..9b55ecc 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -15,7 +15,7 @@
@@ -238342,7 +238342,7 @@ index d71f102..396cd68 100644
  	<string>APPL</string>
  	<key>CFBundleShortVersionString</key>
 -	<string>1.2.2</string>
-+	<string>1.36.0</string>
++	<string>1.36.1</string>
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
@@ -238351,7 +238351,7 @@ index d71f102..396cd68 100644
  	</array>
  	<key>CFBundleVersion</key>
 -	<string>30</string>
-+	<string>49</string>
++	<string>50</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -238782,10 +238782,10 @@ index 0000000..65ab674
 +}
 diff --git a/App/InstrumentTheme.swift b/App/InstrumentTheme.swift
 new file mode 100644
-index 0000000..6147929
+index 0000000..8055d5c
 --- /dev/null
 +++ b/App/InstrumentTheme.swift
-@@ -0,0 +1,797 @@
+@@ -0,0 +1,849 @@
 +import CoreGraphics
 +import Foundation
 +import UIKit
@@ -238909,11 +238909,13 @@ index 0000000..6147929
 +        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
 +        kind = (try? c.decode(InstrumentThemeLayerKind.self, forKey: .kind)) ?? .text
 +        text = (try? c.decode(String.self, forKey: .text)) ?? ""
-+        x = (try? c.decode(Double.self, forKey: .x)) ?? 0.5
-+        y = (try? c.decode(Double.self, forKey: .y)) ?? 0.5
-+        scale = (try? c.decode(Double.self, forKey: .scale)) ?? 1
-+        opacity = (try? c.decode(Double.self, forKey: .opacity)) ?? 1
-+        fontSize = (try? c.decode(Double.self, forKey: .fontSize)) ?? 34
++        // 旧皮肤里被滑杆拖出去的越界值（比如字号 2600、大小 ×203）一律在读取时夹回合法区间，
++        // 否则预览里那块字会被撑到画布外，滑杆也回不到正常范围。
++        x = min(1, max(0, (try? c.decode(Double.self, forKey: .x)) ?? 0.5))
++        y = min(1, max(0, (try? c.decode(Double.self, forKey: .y)) ?? 0.5))
++        scale = min(3, max(0.2, (try? c.decode(Double.self, forKey: .scale)) ?? 1))
++        opacity = min(1, max(0.05, (try? c.decode(Double.self, forKey: .opacity)) ?? 1))
++        fontSize = min(240, max(8, (try? c.decode(Double.self, forKey: .fontSize)) ?? 34))
 +        colorHex = (try? c.decode(String.self, forKey: .colorHex)) ?? "#FFFFFF"
 +        assetName = (try? c.decode(String.self, forKey: .assetName)) ?? ""
 +        filled = (try? c.decode(Bool.self, forKey: .filled)) ?? false
@@ -238922,9 +238924,9 @@ index 0000000..6147929
 +        mirrorSourceY = (try? c.decode(Double.self, forKey: .mirrorSourceY)) ?? 0.52
 +        mirrorSourceW = (try? c.decode(Double.self, forKey: .mirrorSourceW)) ?? 0.96
 +        mirrorSourceH = (try? c.decode(Double.self, forKey: .mirrorSourceH)) ?? 0.30
-+        mirrorW = (try? c.decode(Double.self, forKey: .mirrorW)) ?? 0.36
-+        mirrorH = (try? c.decode(Double.self, forKey: .mirrorH)) ?? 0.22
-+        mirrorCorner = (try? c.decode(Double.self, forKey: .mirrorCorner)) ?? 0.14
++        mirrorW = min(1, max(0.1, (try? c.decode(Double.self, forKey: .mirrorW)) ?? 0.36))
++        mirrorH = min(1, max(0.1, (try? c.decode(Double.self, forKey: .mirrorH)) ?? 0.22))
++        mirrorCorner = min(0.5, max(0, (try? c.decode(Double.self, forKey: .mirrorCorner)) ?? 0.14))
 +    }
 +
 +    func encode(to encoder: Encoder) throws {
@@ -239065,6 +239067,56 @@ index 0000000..6147929
 +                break
 +            }
 +        }
++        return out
++    }
++
++    /// 1.36：一键套用骑行版式——把设计稿那套分区一次性摆好，顺手套上一套配色。
++    ///
++    /// 分区（按实车 1024×608）：
++    /// - 左上：本机时间在顶，天气卡在其下；
++    /// - 右上：圆形头像，骑行时长、问候语依次往下；
++    /// - CarPlay 小窗正上方横带：画面镜像（把窗里正在播放那块原样裁过来）。
++    /// 原生码表（左下）、油量水温（右下）、两者上方的左右转向灯全部留空不动。
++    ///
++    /// 只做「摆放 + 换色」，不锁死任何东西：套完照样能拖、能改字号、能删，自定义皮肤照旧。
++    func rideLayout(preset: InstrumentThemePreset = InstrumentThemePreset.all[0]) -> InstrumentTheme {
++        var out = self
++        let win = out.windowRect
++        // CGRect 用的是 CGFloat，图层坐标是 Double，这里显式转一次，别让类型推不出来。
++        let mirrorCenterX = Double(win.midX)
++        let mirrorCenterY = max(0.10, Double(win.minY) - 0.135)
++        var layers: [InstrumentThemeLayer] = []
++        // 左上：时间 + 天气
++        layers.append(InstrumentThemeLayer(kind: .clock, x: 0.11, y: 0.09,
++                                           fontSize: 42, colorHex: "#FFFFFF"))
++        layers.append(InstrumentThemeLayer(kind: .weather, x: 0.11, y: 0.235,
++                                           fontSize: 24, colorHex: "#FFFFFF", filled: true))
++        // 右上：头像 + 骑行时长 + 问候语（都压在 y 0.40 的转向灯禁区之上）
++        layers.append(InstrumentThemeLayer(kind: .avatar, x: 0.905, y: 0.105,
++                                           fontSize: 26, colorHex: "#FFFFFF"))
++        layers.append(InstrumentThemeLayer(kind: .rideTime, x: 0.905, y: 0.245,
++                                           fontSize: 34, colorHex: "#FFFFFF"))
++        layers.append(InstrumentThemeLayer(kind: .greeting, x: 0.79, y: 0.325,
++                                           fontSize: 22, colorHex: "#FFFFFF", filled: true))
++        // 小窗正上方：画面镜像（音乐卡）
++        var mirror = InstrumentThemeLayer(kind: .mirror, x: mirrorCenterX, y: mirrorCenterY,
++                                          fontSize: 20, colorHex: "#FFFFFF", filled: true)
++        mirror.mirrorSourceX = 0.0
++        mirror.mirrorSourceY = 0.62
++        mirror.mirrorSourceW = 1.0
++        mirror.mirrorSourceH = 0.30
++        mirror.mirrorW = 0.40
++        mirror.mirrorH = 0.24
++        mirror.mirrorCorner = 0.12
++        layers.append(mirror)
++
++        out.layers = layers
++        out.customDashboard = true
++        if out.backgroundImageName.isEmpty, out.backgroundOpacity < 0.01 {
++            out.backgroundOpacity = 1.0
++        }
++        out = out.applying(preset)
++        out.updatedAt = Date()
 +        return out
 +    }
 +}
@@ -239585,10 +239637,10 @@ index 0000000..6147929
 +}
 diff --git a/App/InstrumentThemeEditor.swift b/App/InstrumentThemeEditor.swift
 new file mode 100644
-index 0000000..368c5fd
+index 0000000..d9fb2bb
 --- /dev/null
 +++ b/App/InstrumentThemeEditor.swift
-@@ -0,0 +1,762 @@
+@@ -0,0 +1,863 @@
 +import PhotosUI
 +import SwiftUI
 +import UIKit
@@ -239859,6 +239911,18 @@ index 0000000..368c5fd
 +                .padding(.horizontal, 10).padding(.vertical, 6)
 +                .background(Capsule().fill(HomeTheme.accent.opacity(0.16)))
 +            }
++            Button {
++                applyRideLayout()
++            } label: {
++                HStack(spacing: 4) {
++                    Image(systemName: "square.grid.2x2")
++                    Text(CWL("骑行版式"))
++                }
++                .font(.system(size: 12, weight: .semibold))
++                .foregroundColor(HomeTheme.primaryText)
++                .padding(.horizontal, 10).padding(.vertical, 6)
++                .background(Capsule().fill(HomeTheme.accent.opacity(0.85)))
++            }
 +            ScrollView(.horizontal, showsIndicators: false) {
 +                HStack(spacing: 6) {
 +                    ForEach(theme.layers) { layer in
@@ -240007,20 +240071,49 @@ index 0000000..368c5fd
 +        }
 +    }
 +
-+    /// 1.36：一键配色。只换颜色，位置/尺寸/文案/图片一律不动——自定义皮肤照旧保留。
++    /// 1.36：10 套仪表版式（整套换）＋ 10 套配色（只换色）。
++    /// 版式套上去之后仍是普通图层，能拖、能改字号、能删能存——自定义皮肤的能力一点没少。
 +    private var presetControls: some View {
 +        panel {
 +            HStack {
-+                Text(CWL("一键配色"))
++                Text(CWL("10 套仪表版式"))
 +                    .font(.system(size: 13, weight: .semibold))
 +                    .foregroundColor(HomeTheme.primaryText)
 +                Spacer()
-+                Text(CWL("10 套"))
++                Text(CWL("点一下整套换"))
 +                    .font(.system(size: 10))
 +                    .foregroundColor(HomeTheme.tertiaryText)
 +            }
-+            Text(CWL("只换颜色：小窗描边、读数与卡片颜色、纯色底。图层怎么摆、放多大、写什么字都不动，你自己攒的皮肤照样能改能存。"))
++            Text(CWL("按设计稿的分区摆好：左上时间＋天气，右上头像＋骑行时长＋问候语，画面镜像落在 CarPlay 小窗正上方，原生码表与油量水温留空。套完照样能拖能改能存。"))
 +                .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
++            ScrollView(.horizontal, showsIndicators: false) {
++                HStack(spacing: 8) {
++                    ForEach(InstrumentThemePreset.all) { preset in
++                        Button {
++                            applyRideLayout(preset: preset)
++                        } label: {
++                            VStack(spacing: 4) {
++                                RideLayoutThumbnail(preset: preset)
++                                Text(preset.name)
++                                    .font(.system(size: 9))
++                                    .foregroundColor(HomeTheme.secondaryText)
++                            }
++                        }
++                        .buttonStyle(.plain)
++                    }
++                }
++                .padding(.vertical, 2)
++            }
++            Divider().opacity(0.25)
++            HStack {
++                Text(CWL("只换配色"))
++                    .font(.system(size: 12.5, weight: .semibold))
++                    .foregroundColor(HomeTheme.primaryText)
++                Spacer()
++                Text(CWL("位置尺寸不动"))
++                    .font(.system(size: 10))
++                    .foregroundColor(HomeTheme.tertiaryText)
++            }
 +            ScrollView(.horizontal, showsIndicators: false) {
 +                HStack(spacing: 10) {
 +                    ForEach(InstrumentThemePreset.all) { preset in
@@ -240283,6 +240376,15 @@ index 0000000..368c5fd
 +        selection = layer.id
 +    }
 +
++    /// 1.36：套用某套仪表版式——时间天气左上、头像时长问候语右上、画面镜像在小窗正上方。
++    /// 原生码表、油量水温、转向灯三块一律留空；套完照样能拖能改，自定义皮肤不受影响。
++    private func applyRideLayout(preset: InstrumentThemePreset = InstrumentThemePreset.all[0]) {
++        theme = theme.rideLayout(preset: preset)
++        selection = theme.layers.first(where: { $0.kind == .avatar })?.id ?? theme.layers.first?.id
++        toast = CWL("已套用{1}版式", [preset.name])
++        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { toast = nil }
++    }
++
 +    private func remove(index: Int) {
 +        theme.layers.remove(at: index)
 +        selection = theme.layers.first?.id
@@ -240349,6 +240451,57 @@ index 0000000..368c5fd
 +            toast = CWL("图片已加入")
 +            photoItem = nil
 +        }
++    }
++}
++
++/// 10 套版式的缩略图：按真实分区比例画一遍（左上时间/天气、右上头像/时长/问候语、
++/// 小窗在底中、镜像带在小窗正上方），一眼能看出这套配色装到车上是什么样。
++private struct RideLayoutThumbnail: View {
++    let preset: InstrumentThemePreset
++
++    var body: some View {
++        GeometryReader { geo in
++            let w = geo.size.width
++            let h = geo.size.height
++            ZStack {
++                Color(InstrumentThemeRenderer.hexColor(preset.backgroundHex))
++                // 画面镜像：小窗正上方横带
++                RoundedRectangle(cornerRadius: 2)
++                    .fill(Color(InstrumentThemeRenderer.hexColor(preset.accentHex)).opacity(0.72))
++                    .frame(width: w * 0.40, height: h * 0.22)
++                    .position(x: w * 0.50, y: h * 0.37)
++                // CarPlay 小窗：底部居中
++                RoundedRectangle(cornerRadius: 3)
++                    .stroke(Color(InstrumentThemeRenderer.hexColor(preset.borderHex)), lineWidth: 1.5)
++                    .frame(width: w * 0.42, height: h * 0.40)
++                    .position(x: w * 0.50, y: h * 0.78)
++                // 左上：时间 + 天气
++                strip(width: w * 0.24, height: h * 0.10, hex: preset.textHex, opacity: 0.95)
++                    .position(x: w * 0.16, y: h * 0.12)
++                strip(width: w * 0.26, height: h * 0.08, hex: preset.accentHex, opacity: 0.85)
++                    .position(x: w * 0.17, y: h * 0.27)
++                // 右上：头像 + 骑行时长 + 问候语
++                Circle()
++                    .fill(Color(InstrumentThemeRenderer.hexColor(preset.accentHex)))
++                    .frame(width: h * 0.17, height: h * 0.17)
++                    .position(x: w * 0.855, y: h * 0.14)
++                strip(width: w * 0.17, height: h * 0.08, hex: preset.textHex, opacity: 0.9)
++                    .position(x: w * 0.805, y: h * 0.30)
++                strip(width: w * 0.26, height: h * 0.07, hex: preset.accentHex, opacity: 0.8)
++                    .position(x: w * 0.76, y: h * 0.43)
++            }
++            .frame(width: w, height: h)
++        }
++        .frame(width: 66, height: 41)
++        .clipShape(RoundedRectangle(cornerRadius: 5))
++        .overlay(RoundedRectangle(cornerRadius: 5)
++            .stroke(Color.white.opacity(0.22), lineWidth: 1))
++    }
++
++    private func strip(width: CGFloat, height: CGFloat, hex: String, opacity: Double) -> some View {
++        RoundedRectangle(cornerRadius: height / 2)
++            .fill(Color(InstrumentThemeRenderer.hexColor(hex)).opacity(opacity))
++            .frame(width: width, height: height)
 +    }
 +}
 diff --git a/App/InstrumentVideoSession.swift b/App/InstrumentVideoSession.swift
@@ -242027,7 +242180,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..d4aa992 100644
+index 2f2605b..2e661bf 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -243343,7 +243496,7 @@ index 2f2605b..d4aa992 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.36.0 · 上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 原生表盘禁区 + 一键配色 + 天气头像问候语 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.36.1 · 上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 原生表盘禁区 + 10 套仪表版式 + 天气头像问候语 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -244376,7 +244529,7 @@ index 2f2605b..d4aa992 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.36.0（上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 一键配色 + 天气头像问候语 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.36.1（上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 10 套仪表版式 + 天气头像问候语 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
