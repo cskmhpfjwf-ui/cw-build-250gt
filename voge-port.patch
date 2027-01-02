@@ -253843,7 +253843,7 @@ index 3f93be4..cab16db 100644
      private var checkingDisplaySince: TimeInterval?
      private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
-index d71f102..ee0132c 100644
+index d71f102..5c6e558 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -15,7 +15,7 @@
@@ -253851,7 +253851,7 @@ index d71f102..ee0132c 100644
  	<string>APPL</string>
  	<key>CFBundleShortVersionString</key>
 -	<string>1.2.2</string>
-+	<string>1.36.3</string>
++	<string>1.36.4</string>
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
@@ -253860,7 +253860,7 @@ index d71f102..ee0132c 100644
  	</array>
  	<key>CFBundleVersion</key>
 -	<string>30</string>
-+	<string>52</string>
++	<string>53</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -254291,10 +254291,10 @@ index 0000000..65ab674
 +}
 diff --git a/App/InstrumentTheme.swift b/App/InstrumentTheme.swift
 new file mode 100644
-index 0000000..e333fa6
+index 0000000..3fb274c
 --- /dev/null
 +++ b/App/InstrumentTheme.swift
-@@ -0,0 +1,884 @@
+@@ -0,0 +1,897 @@
 +import CoreGraphics
 +import Foundation
 +import UIKit
@@ -254385,6 +254385,8 @@ index 0000000..e333fa6
 +    var mirrorH = 0.22
 +    /// 圆角，相对投出高度的比例（0 = 直角）。
 +    var mirrorCorner = 0.14
++    /// 目标窗按源区域真实比例自动定高：源改形状时投过去不裁切、不留黑边。
++    var mirrorFit = true
 +
 +    /// 自定义 init(from:) 会顶掉自动生成的 memberwise init，这里显式补回来（调用点都在用）。
 +    init() {}
@@ -254410,7 +254412,7 @@ index 0000000..e333fa6
 +    enum CodingKeys: String, CodingKey {
 +        case id, kind, text, x, y, scale, opacity, fontSize, colorHex, assetName, filled, hidden
 +        case mirrorSourceX, mirrorSourceY, mirrorSourceW, mirrorSourceH
-+        case mirrorW, mirrorH, mirrorCorner
++        case mirrorW, mirrorH, mirrorCorner, mirrorFit
 +    }
 +
 +    init(from decoder: Decoder) throws {
@@ -254436,6 +254438,7 @@ index 0000000..e333fa6
 +        mirrorW = min(1, max(0.1, (try? c.decode(Double.self, forKey: .mirrorW)) ?? 0.36))
 +        mirrorH = min(1, max(0.1, (try? c.decode(Double.self, forKey: .mirrorH)) ?? 0.22))
 +        mirrorCorner = min(0.5, max(0, (try? c.decode(Double.self, forKey: .mirrorCorner)) ?? 0.14))
++        mirrorFit = (try? c.decode(Bool.self, forKey: .mirrorFit)) ?? true
 +    }
 +
 +    func encode(to encoder: Encoder) throws {
@@ -254459,6 +254462,7 @@ index 0000000..e333fa6
 +        try c.encode(mirrorW, forKey: .mirrorW)
 +        try c.encode(mirrorH, forKey: .mirrorH)
 +        try c.encode(mirrorCorner, forKey: .mirrorCorner)
++        try c.encode(mirrorFit, forKey: .mirrorFit)
 +    }
 +
 +    var previewText: String {
@@ -254608,7 +254612,8 @@ index 0000000..e333fa6
 +        // 不能沿用旧皮肤里存的大窗值，否则套了版式还是那个畸形大窗。
 +        let winRect = CGRect(x: 0.29, y: 0.60, width: 0.42, height: 0.40)
 +        let mirrorCenterX = Double(winRect.midX)
-+        let mirrorCenterY = max(0.10, Double(winRect.minY) - 0.135)
++        // 音乐卡按源比例定高约 0.294，下边缘离小窗 0.4% 画布。
++        let mirrorCenterY = max(0.10, Double(winRect.minY) - 0.148)
 +        var layers: [InstrumentThemeLayer] = []
 +        // 左上：时间 + 天气
 +        layers.append(InstrumentThemeLayer(kind: .clock, x: 0.11, y: 0.09,
@@ -254625,13 +254630,16 @@ index 0000000..e333fa6
 +        // 小窗正上方：画面镜像（音乐卡）
 +        var mirror = InstrumentThemeLayer(kind: .mirror, x: mirrorCenterX, y: mirrorCenterY,
 +                                          fontSize: 20, colorHex: "#FFFFFF", filled: true)
-+        mirror.mirrorSourceX = 0.0
-+        mirror.mirrorSourceY = 0.62
-+        mirror.mirrorSourceW = 1.0
-+        mirror.mirrorSourceH = 0.30
-+        mirror.mirrorW = 0.40
-+        mirror.mirrorH = 0.24
-+        mirror.mirrorCorner = 0.12
++        // 源：CarPlay 分屏右栏下半部——封面、歌名、进度条都在这一块（右下角音乐信息）。
++        mirror.mirrorSourceX = 0.63
++        mirror.mirrorSourceY = 0.42
++        mirror.mirrorSourceW = 0.37
++        mirror.mirrorSourceH = 0.32
++        // 目标：宽 34% 画布，高按源比例自动定（约 27%），正好卡在小窗上方。
++        mirror.mirrorW = 0.34
++        mirror.mirrorH = 0.294
++        mirror.mirrorFit = true
++        mirror.mirrorCorner = 0.10
 +        layers.append(mirror)
 +
 +        out.layers = layers
@@ -254842,8 +254850,13 @@ index 0000000..e333fa6
 +    static func mirrors(theme: InstrumentTheme, size: CGSize) -> [SkinMirror] {
 +        var out: [SkinMirror] = []
 +        for layer in theme.layers where layer.kind == .mirror && !layer.hidden {
-+            let w = max(0.05, CGFloat(layer.mirrorW) * CGFloat(layer.scale))
-+            let h = max(0.05, CGFloat(layer.mirrorH) * CGFloat(layer.scale))
++            var w = max(0.05, CGFloat(layer.mirrorW) * CGFloat(layer.scale))
++            var h = max(0.05, CGFloat(layer.mirrorH) * CGFloat(layer.scale))
++            // 源和画面同宽同高（都是 CarPlay 画面归一化），所以归一化比例可直接换算：
++            // h = w * 源高 / 源宽。这样源区域不管是右下角音乐卡还是整条底栏，投出去都不裁边。
++            if layer.mirrorFit, layer.mirrorSourceW > 0.02, layer.mirrorSourceH > 0.02 {
++                h = min(1, max(0.05, w * CGFloat(layer.mirrorSourceH) / CGFloat(layer.mirrorSourceW)))
++            }
 +            let dest = CGRect(x: CGFloat(layer.x) - w / 2, y: CGFloat(layer.y) - h / 2,
 +                              width: w, height: h)
 +            // 不用 CGRect.intersection/union/contains：新 SDK 里那几个在 package 保护下，编译不过。
@@ -255181,10 +255194,10 @@ index 0000000..e333fa6
 +}
 diff --git a/App/InstrumentThemeEditor.swift b/App/InstrumentThemeEditor.swift
 new file mode 100644
-index 0000000..5cadb76
+index 0000000..0c1eeec
 --- /dev/null
 +++ b/App/InstrumentThemeEditor.swift
-@@ -0,0 +1,916 @@
+@@ -0,0 +1,929 @@
 +import PhotosUI
 +import SwiftUI
 +import UIKit
@@ -255405,9 +255418,13 @@ index 0000000..5cadb76
 +            .overlay(Circle().stroke(color(layer.colorHex), lineWidth: max(1, 1.6 * base)))
 +            .opacity(layer.opacity)
 +        case .mirror:
++            let mhRatio = (layer.mirrorFit && layer.mirrorSourceW > 0.02)
++                ? layer.mirrorW * layer.mirrorSourceH / layer.mirrorSourceW
++                : layer.mirrorH
 +            RoundedRectangle(cornerRadius: 8)
 +                .stroke(color(layer.colorHex), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
-+                .frame(width: 170 * base, height: 96 * base)
++                .frame(width: CGFloat(layer.mirrorW) * CGFloat(theme.canvasWidth) * base,
++                       height: CGFloat(mhRatio) * CGFloat(theme.canvasHeight) * base)
 +                .overlay(Text(CWL("画面镜像")).font(.system(size: 10)).foregroundColor(color(layer.colorHex)))
 +                .opacity(layer.opacity)
 +        }
@@ -255570,21 +255587,19 @@ index 0000000..5cadb76
 +                    .font(.system(size: 12))
 +            }
 +            if layer.kind == .mirror {
-+                Text(CWL("从 CarPlay 画面里裁一块原样投到这里——把窗口里显示歌曲的那一片圈进去，封面、歌名、进度条会跟着画面实时走，不用接协议。源区域是相对 CarPlay 画面的比例。"))
++                Text(CWL("从 CarPlay 画面里裁一块原样投到这里。分屏界面里歌名、封面、进度条在窗口右下角，点「取右下音乐」一次框对；封面、歌名、进度会跟着画面实时走，不用接协议。源区域是相对 CarPlay 画面的比例，目标窗高度按源比例自动定，不裁边。"))
 +                    .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
-+                HStack(spacing: 10) {
-+                    Button(CWL("取画面底部")) {
-+                        theme.layers[index].mirrorSourceX = 0.0
-+                        theme.layers[index].mirrorSourceY = 0.68
-+                        theme.layers[index].mirrorSourceW = 1.0
-+                        theme.layers[index].mirrorSourceH = 0.28
++                HStack(spacing: 12) {
++                    Button(CWL("取右下音乐")) {
++                        pickMirrorSource(index: index, x: 0.63, y: 0.42, w: 0.37, h: 0.32)
++                    }
++                    .font(.system(size: 11, weight: .medium)).foregroundColor(HomeTheme.accent)
++                    Button(CWL("取底部整条")) {
++                        pickMirrorSource(index: index, x: 0.0, y: 0.68, w: 1.0, h: 0.28)
 +                    }
 +                    .font(.system(size: 11, weight: .medium)).foregroundColor(HomeTheme.accent)
 +                    Button(CWL("取画面中部")) {
-+                        theme.layers[index].mirrorSourceX = 0.02
-+                        theme.layers[index].mirrorSourceY = 0.30
-+                        theme.layers[index].mirrorSourceW = 0.60
-+                        theme.layers[index].mirrorSourceH = 0.40
++                        pickMirrorSource(index: index, x: 0.02, y: 0.30, w: 0.60, h: 0.40)
 +                    }
 +                    .font(.system(size: 11, weight: .medium)).foregroundColor(HomeTheme.accent)
 +                    Spacer()
@@ -255924,6 +255939,17 @@ index 0000000..5cadb76
 +
 +    /// 1.36：套用某套仪表版式——时间天气左上、头像时长问候语右上、画面镜像在小窗正上方。
 +    /// 原生码表、油量水温、转向灯三块一律留空；套完照样能拖能改，自定义皮肤不受影响。
++    /// 一键框选镜像源区域，并把目标窗切成「按源比例定高」，避免裁掉封面或进度条。
++    private func pickMirrorSource(index: Int, x: Double, y: Double, w: Double, h: Double) {
++        theme.layers[index].mirrorSourceX = x
++        theme.layers[index].mirrorSourceY = y
++        theme.layers[index].mirrorSourceW = w
++        theme.layers[index].mirrorSourceH = h
++        theme.layers[index].mirrorFit = true
++        theme.layers[index].mirrorH = min(1, max(0.05,
++            theme.layers[index].mirrorW * h / max(0.02, w)))
++    }
++
 +    private func applyRideLayout(preset: InstrumentThemePreset) {
 +        // 底图、坐标、配色都在 rideLayout 里一次铺好，这里只是落到编辑器状态。
 +        theme = theme.rideLayout(preset: preset)
@@ -257777,7 +257803,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..8c0f9fc 100644
+index 2f2605b..bc48b15 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -259093,7 +259119,7 @@ index 2f2605b..8c0f9fc 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.36.3 · 上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 原生表盘禁区 + 20 套仪表版式（各带底图） + 天气头像问候语 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.36.4 · 上游 1.2.2 底座 · 分区智能排版 + 画面镜像（取右下音乐）+ 原生表盘禁区 + 20 套仪表版式（各带底图）+ 天气头像问候语 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -260126,7 +260152,7 @@ index 2f2605b..8c0f9fc 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.36.3（上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 20 套仪表版式（各带底图） + 天气头像问候语 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.36.4（上游 1.2.2 底座 · 分区智能排版 + 画面镜像取右下音乐 + 20 套仪表版式（各带底图） + 天气头像问候语 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
