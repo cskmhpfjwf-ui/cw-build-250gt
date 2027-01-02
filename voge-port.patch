@@ -238363,7 +238363,7 @@ index d71f102..396cd68 100644
  	<key>UISupportedInterfaceOrientations</key>
 diff --git a/App/InstrumentSmartLayout.swift b/App/InstrumentSmartLayout.swift
 new file mode 100644
-index 0000000..eb5094d
+index 0000000..eebd5e7
 --- /dev/null
 +++ b/App/InstrumentSmartLayout.swift
 @@ -0,0 +1,377 @@
@@ -238479,11 +238479,11 @@ index 0000000..eb5094d
 +    private static let order: [InstrumentThemeLayerKind] =
 +        [.speed, .clock, .rideTime, .text, .badge, .mirror, .image, .ring]
 +
-+    /// 1.36：仪表自己画的「原生码表（左下）」和「油量/水温表（右下）」是硬禁区，
-+    /// 任何自定义图层都不许压上去。归一化坐标，左上原点。
++    /// 1.36：仪表自己画的「原生码表（左下）」「油量/水温表（右下）」以及它们上方的
++    /// 左右转向灯提示，都是硬禁区，任何自定义图层都不许压上去。归一化坐标，左上原点。
 +    private static let nativeGaugeZones: [CGRect] = [
-+        CGRect(x: 0.0, y: 0.58, width: 0.30, height: 0.42),
-+        CGRect(x: 0.76, y: 0.58, width: 0.24, height: 0.42)
++        CGRect(x: 0.0, y: 0.40, width: 0.30, height: 0.60),
++        CGRect(x: 0.74, y: 0.40, width: 0.26, height: 0.60)
 +    ]
 +
 +    private static func gaugeBlocked(_ canvas: CGSize) -> [CGRect] {
@@ -238649,10 +238649,10 @@ index 0000000..eb5094d
 +            list.append(rect(cx: zone.left.midX, cy: zone.left.maxY - m - size.height / 2))
 +            list.append(rect(cx: zone.full.midX, cy: zone.full.midY))
 +        case .mirror:
-+            // 默认就往「码表上方」「油表上方」这两个槽位放，正是车主说的固定位置。
-+            list.append(rect(cx: zone.left.midX, cy: zone.left.maxY - m - size.height / 2))
-+            list.append(rect(cx: zone.right.midX, cy: zone.right.maxY - m - size.height / 2))
-+            list.append(rect(cx: zone.left.midX, cy: zone.top.maxY - m - size.height / 2))
++            // 码表/油表上方是原生转向灯的地盘，不能占。首选「小窗正上方」那条横带，
++            // 左右两个箭头之间、正中间，离两边都远。
++            list.append(rect(cx: zone.top.midX, cy: zone.top.maxY - m - size.height / 2))
++            list.append(rect(cx: zone.left.midX, cy: zone.left.minY + m + size.height / 2))
 +            list.append(rect(cx: zone.right.midX, cy: zone.right.minY + m + size.height / 2))
 +            list.append(rect(cx: zone.full.midX, cy: zone.full.midY))
 +        case .ring:
