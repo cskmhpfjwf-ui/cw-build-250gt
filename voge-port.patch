@@ -236600,17 +236600,33 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 69a1d99..e6d41cd 100644
+index 69a1d99..5cceecc 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
-@@ -1,5 +1,6 @@
+@@ -1,7 +1,22 @@
  import CoreImage
  import Foundation
 +import UIKit
  import VideoToolbox
  
++/// 1.36 画面镜像：把 CarPlay 画面里的一块区域原样裁出来，缩放到仪表上指定位置。
++/// 纯像素搬运——不解析 CarPlay 的媒体协议，画面里显示什么，镜像窗里就显示什么。
++struct SkinMirror {
++    /// 源区域，相对 CarPlay 画面归一化（左上原点）。
++    var source: CGRect
++    /// 目标区域，相对仪表画布归一化（左上原点）。
++    var dest: CGRect
++    /// 圆角，相对目标短边的比例（0 = 直角）。
++    var corner: CGFloat
++    /// 描边（nil = 不描边）。
++    var border: UIColor?
++    var borderWidth: CGFloat
++}
++
  /// 春风仪表（HUName 形如 CFMOTO-xxxxxx）的输出规格。
-@@ -19,11 +20,17 @@ struct CfmotoProfile: Equatable {
+ /// 仪表原生像素：5 寸 800×386，6.2 寸 1024×515；H.264 4:2:0 要求偶数，
+ /// 1024×515 按 1024×516 编码，协议里回给仪表的就是实际编码尺寸。
+@@ -19,11 +34,17 @@ struct CfmotoProfile: Equatable {
      let label: String
  
      var discoversEasyConn = false
@@ -236629,7 +236645,7 @@ index 69a1d99..e6d41cd 100644
      var packageOverride: String? = nil
      var usesAdvancedEasyConnProfile = false
      var overridesLegacyCaptureSize = false
-@@ -38,8 +45,11 @@ struct CfmotoProfile: Equatable {
+@@ -38,8 +59,11 @@ struct CfmotoProfile: Equatable {
  
      /// 极核 AE2 逻辑：只保证偶数，不按 16 对齐。
      /// 800×386 → 800×386，1024×515 → 1024×516。
@@ -236641,7 +236657,7 @@ index 69a1d99..e6d41cd 100644
  
      /// 极核码率公式：2.5 Mbit/s @25 FPS，按协商帧率线性换算。
      static func bitrate(for fps: Int) -> Int { 2_500_000 * max(1, fps) / 25 }
-@@ -51,6 +61,9 @@ struct CfmotoProfile: Equatable {
+@@ -51,6 +75,9 @@ struct CfmotoProfile: Equatable {
  final class CfmotoOutput {
      private let queue: DispatchQueue
      private var session: Session?
@@ -236651,7 +236667,7 @@ index 69a1d99..e6d41cd 100644
  
      init(name: String = "cfmoto") {
          queue = DispatchQueue(label: "CarWithin.\(name)", qos: .userInitiated)
-@@ -61,16 +74,17 @@ final class CfmotoOutput {
+@@ -61,16 +88,17 @@ final class CfmotoOutput {
      func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
                 onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
                 requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
@@ -236676,7 +236692,7 @@ index 69a1d99..e6d41cd 100644
          session = next
          next.start()
      }
-@@ -80,9 +94,24 @@ final class CfmotoOutput {
+@@ -80,9 +108,25 @@ final class CfmotoOutput {
          session?.append(data, keyframe: keyframe)
      }
  
@@ -236690,9 +236706,10 @@ index 69a1d99..e6d41cd 100644
 +    /// 新设计 1.35 · B 档「自定义仪表」：底图 → CarPlay 小窗 → 图层 三段合成。
 +    /// window 用归一化坐标（左上原点），传 nil 等于关掉，退回整屏 CarPlay + 叠图。
 +    func setSkinOverlay(back: CGImage?, front: CGImage?, window: CGRect?,
-+                        border: UIColor? = nil, borderWidth: CGFloat = 0) {
++                        border: UIColor? = nil, borderWidth: CGFloat = 0,
++                        mirrors: [SkinMirror] = []) {
 +        session?.setSkinOverlay(back: back, front: front, window: window,
-+                                border: border, borderWidth: borderWidth)
++                                border: border, borderWidth: borderWidth, mirrors: mirrors)
 +    }
 +
 +    /// v33 修订j：无极专用「恢复仪表投屏页」。只重发画布参数，不碰跳页命令（避免清时钟）。
@@ -236703,7 +236720,7 @@ index 69a1d99..e6d41cd 100644
      }
  
      func stop() {
-@@ -99,10 +128,28 @@ final class CfmotoOutput {
+@@ -99,10 +143,28 @@ final class CfmotoOutput {
          let onLog: (String) -> Void
          let requestKeyframe: () -> Void
          let onGiveUp: (() -> Void)?
@@ -236736,7 +236753,7 @@ index 69a1d99..e6d41cd 100644
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -122,95 +169,149 @@ final class CfmotoOutput {
+@@ -122,95 +184,149 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -236938,7 +236955,7 @@ index 69a1d99..e6d41cd 100644
                          guard let current = PxcConnection.ns150laRetryAddress(
                              initial: localAddress, current: ReceiverConfiguration.wifiIPv4Address()) else {
                              report("等待重新连接仪表 Wi-Fi…")
-@@ -219,115 +320,171 @@ final class CfmotoOutput {
+@@ -219,115 +335,171 @@ final class CfmotoOutput {
                          }
                          attemptAddress = current
                      }
@@ -237192,7 +237209,7 @@ index 69a1d99..e6d41cd 100644
                              }
                              guard let result else {
                                  if respondsToEveryPull { try conn.sendEmptyFrame(); continue }
-@@ -337,34 +494,25 @@ final class CfmotoOutput {
+@@ -337,34 +509,25 @@ final class CfmotoOutput {
                                      try conn.checkHealth()
                                      Thread.sleep(forTimeInterval: 0.05)
                                      recovered = queue.sync {
@@ -237232,7 +237249,7 @@ index 69a1d99..e6d41cd 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -372,11 +520,54 @@ final class CfmotoOutput {
+@@ -372,11 +535,54 @@ final class CfmotoOutput {
                              if disconnectedSince == nil { disconnectedSince = now }
                              clearConnection(conn)
                              conn.close()
@@ -237291,7 +237308,7 @@ index 69a1d99..e6d41cd 100644
                              report("\(profile.label)断开，正在重连…")
                              sleepWhileActive(delay)
                              continue
-@@ -390,164 +581,33 @@ final class CfmotoOutput {
+@@ -390,164 +596,33 @@ final class CfmotoOutput {
              }
          }
  
@@ -237476,7 +237493,7 @@ index 69a1d99..e6d41cd 100644
  
          private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
              guard now - since >= 180 else { return false }
-@@ -557,29 +617,8 @@ final class CfmotoOutput {
+@@ -557,29 +632,8 @@ final class CfmotoOutput {
              return true
          }
  
@@ -237508,7 +237525,7 @@ index 69a1d99..e6d41cd 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -589,14 +628,14 @@ final class CfmotoOutput {
+@@ -589,14 +643,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -237525,7 +237542,7 @@ index 69a1d99..e6d41cd 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -614,7 +653,7 @@ final class CfmotoOutput {
+@@ -614,7 +668,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -237534,7 +237551,7 @@ index 69a1d99..e6d41cd 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -623,6 +662,95 @@ final class CfmotoOutput {
+@@ -623,6 +677,99 @@ final class CfmotoOutput {
              current?.close()
          }
  
@@ -237604,6 +237621,8 @@ index 69a1d99..e6d41cd 100644
 +        /// v35.9：小窗描边（让 CarPlay 窗口一眼可辨）。
 +        private var skinBorder: CIColor?
 +        private var skinBorderWidth: CGFloat = 0
++        /// v36：画面镜像块（从 CarPlay 画面裁出来投到仪表别处）。
++        private var skinMirrors: [SkinMirror] = []
 +
 +        func setHUDOverlay(_ image: CGImage?) {
 +            let next = image.map { CIImage(cgImage: $0) }
@@ -237614,7 +237633,8 @@ index 69a1d99..e6d41cd 100644
 +        }
 +
 +        func setSkinOverlay(back: CGImage?, front: CGImage?, window: CGRect?,
-+                            border: UIColor? = nil, borderWidth: CGFloat = 0) {
++                            border: UIColor? = nil, borderWidth: CGFloat = 0,
++                            mirrors: [SkinMirror] = []) {
 +            let b = back.map { CIImage(cgImage: $0) }
 +            let f = front.map { CIImage(cgImage: $0) }
 +            let c = border.map { CIColor(color: $0) }
@@ -237623,6 +237643,7 @@ index 69a1d99..e6d41cd 100644
 +                skinBack = b; skinFront = f; skinWindow = b == nil ? nil : window
 +                skinBorder = (c == nil || w < 0.5) ? nil : c
 +                skinBorderWidth = w
++                skinMirrors = mirrors
 +                if b != nil { hudOverlay = nil }
 +            }
 +        }
@@ -237630,7 +237651,7 @@ index 69a1d99..e6d41cd 100644
          func append(_ data: Data, keyframe: Bool) {
              var firstFrame = false
              let (accepted, needsKeyframe) = lock.withLock {
-@@ -639,85 +767,90 @@ final class CfmotoOutput {
+@@ -639,85 +786,90 @@ final class CfmotoOutput {
                  queued += 1
                  return (true, false)
              }
@@ -237781,7 +237802,7 @@ index 69a1d99..e6d41cd 100644
                              return
                          }
                          decoder?.invalidate()
-@@ -730,57 +863,142 @@ final class CfmotoOutput {
+@@ -730,57 +882,142 @@ final class CfmotoOutput {
                                  self.lock.withLock { self.decodeError = error }
                              })
                          waitingForIDR = false
@@ -237835,10 +237856,10 @@ index 69a1d99..e6d41cd 100644
 +                        logCodecFailure("解码", error)
 +                        requestKeyframe()
 +                    }
-                 }
-             }
-         }
- 
++                }
++            }
++        }
++
 +        /// Annex-B 切不开时的兜底：按 4 字节长度前缀把 NAL 拆出来，把 SPS/PPS 收进参数集。
 +        private func absorbLengthPrefixed(_ data: Data) -> [String] {
 +            var result: [String] = []
@@ -237852,7 +237873,7 @@ index 69a1d99..e6d41cd 100644
 +                if let kind = VideoCodec.h264.parameterSet(nal), parameters.absorb(nal) {
 +                    waitingForIDR = true
 +                    result.append("\(String(describing: kind)) \(nal.count) 字节")
-+                }
+                 }
 +                cursor += 4 + length
 +            }
 +            return result
@@ -237865,9 +237886,9 @@ index 69a1d99..e6d41cd 100644
 +            }
 +            if count <= 3 || count % 300 == 0 {
 +                onLog("\(profile.label) 解码门禁丢帧（第 \(count) 次）：\(reason)")
-+            }
-+        }
-+
+             }
+         }
+ 
 +        /// 发送侧只读一份受锁保护的「最新画面」，绝不在解码队列上 sync 等它。
 +        private func currentLatest() -> CVPixelBuffer? { lock.withLock { latest } }
 +
@@ -237943,7 +237964,7 @@ index 69a1d99..e6d41cd 100644
                      let stamp = CMTime(seconds: now, preferredTimescale: 1_000_000)
                      try encoder.encode(try fittedImage(image), presentationTime: stamp,
                                         forceKeyframe: forceKeyframe || lastKeyframe == -.infinity)
-@@ -789,38 +1007,65 @@ final class CfmotoOutput {
+@@ -789,38 +1026,65 @@ final class CfmotoOutput {
                          defer { encoded = nil }
                          return encoded
                      }
@@ -238016,14 +238037,14 @@ index 69a1d99..e6d41cd 100644
          private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
              let width = encodeWidth, height = encodeHeight
 -            if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
-+            let (hud, back, front, window, borderColor, borderWidth) = lock.withLock {
-+                (hudOverlay, skinBack, skinFront, skinWindow, skinBorder, skinBorderWidth)
++            let (hud, back, front, window, borderColor, borderWidth, mirrors) = lock.withLock {
++                (hudOverlay, skinBack, skinFront, skinWindow, skinBorder, skinBorderWidth, skinMirrors)
 +            }
 +            if hud == nil, back == nil, CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
              let buffer: CVPixelBuffer
              if let existing = scaledBuffer, scaledBufferSize == (width, height) {
                  buffer = existing
-@@ -836,31 +1081,128 @@ final class CfmotoOutput {
+@@ -836,31 +1100,184 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -238107,6 +238128,62 @@ index 69a1d99..e6d41cd 100644
 +                            .composited(over: rightBar)
 +                            .composited(over: out)
 +                            .cropped(to: bounds)
++                    }
++                }
++                // v36：画面镜像——从这一帧 CarPlay 画面里裁一块，投到仪表上的固定位置。
++                // 不解析 CarPlay 的媒体协议：画面里显示什么（封面/歌名/进度条），镜像窗里就显示什么。
++                if !mirrors.isEmpty {
++                    let video = CIImage(cvPixelBuffer: image)
++                    let vw = video.extent.width
++                    let vh = video.extent.height
++                    for m in mirrors {
++                        let srcRect = CGRect(x: m.source.minX * vw,
++                                             y: vh - (m.source.maxY * vh),
++                                             width: m.source.width * vw,
++                                             height: m.source.height * vh).integral
++                        guard srcRect.width > 4, srcRect.height > 4 else { continue }
++                        let dest = CGRect(x: m.dest.minX * bounds.width,
++                                          y: bounds.height - (m.dest.maxY * bounds.height),
++                                          width: m.dest.width * bounds.width,
++                                          height: m.dest.height * bounds.height)
++                        guard dest.width > 4, dest.height > 4 else { continue }
++                        // 等比放大填满目标窗（cover），多出来的裁掉，不留黑边。
++                        let mf = max(dest.width / max(1, srcRect.width),
++                                     dest.height / max(1, srcRect.height))
++                        var piece = video.cropped(to: srcRect)
++                            .transformed(by: CGAffineTransform(scaleX: mf, y: mf))
++                        piece = piece.cropped(to: CGRect(x: piece.extent.minX, y: piece.extent.minY,
++                                                         width: srcRect.width * mf,
++                                                         height: srcRect.height * mf))
++                        piece = piece.transformed(by: CGAffineTransform(
++                            translationX: dest.midX - piece.extent.midX,
++                            y: dest.midY - piece.extent.midY))
++                        var block = piece.cropped(to: dest)
++                        if m.corner > 0.01 {
++                            let radius = min(dest.width, dest.height) * m.corner
++                            if let gen = CIFilter(name: "CIRoundedRectangleGenerator") {
++                                gen.setValue(CIVector(cgRect: dest), forKey: "inputExtent")
++                                gen.setValue(radius, forKey: "inputRadius")
++                                gen.setValue(CIColor.white, forKey: "inputColor")
++                                if let mask = gen.outputImage {
++                                    block = block.applyingFilter("CIBlendWithMask", parameters: [
++                                        kCIInputMaskImageKey: mask.cropped(to: bounds)
++                                    ])
++                                }
++                            }
++                        }
++                        block = block.cropped(to: bounds)
++                        if let bc = m.border, m.borderWidth > 0.5 {
++                            let w = max(1, min(m.borderWidth, min(dest.width / 4, dest.height / 4)))
++                            let cc = CIColor(color: bc)
++                            let bar1 = CIImage(color: cc).cropped(to: CGRect(x: dest.minX, y: dest.maxY - w, width: dest.width, height: w))
++                            let bar2 = CIImage(color: cc).cropped(to: CGRect(x: dest.minX, y: dest.minY, width: dest.width, height: w))
++                            let bar3 = CIImage(color: cc).cropped(to: CGRect(x: dest.minX, y: dest.minY, width: w, height: dest.height))
++                            let bar4 = CIImage(color: cc).cropped(to: CGRect(x: dest.maxX - w, y: dest.minY, width: w, height: dest.height))
++                            block = bar1.composited(over: bar2).composited(over: bar3)
++                                .composited(over: bar4).composited(over: block).cropped(to: bounds)
++                        }
++                        out = block.composited(over: out).cropped(to: bounds)
 +                    }
 +                }
 +                if let front {
@@ -238198,7 +238275,7 @@ index 3f93be4..cab16db 100644
      private var checkingDisplaySince: TimeInterval?
      private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
-index d71f102..c21a244 100644
+index d71f102..396cd68 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -15,7 +15,7 @@
@@ -238206,7 +238283,7 @@ index d71f102..c21a244 100644
  	<string>APPL</string>
  	<key>CFBundleShortVersionString</key>
 -	<string>1.2.2</string>
-+	<string>1.35.9</string>
++	<string>1.36.0</string>
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
@@ -238215,7 +238292,7 @@ index d71f102..c21a244 100644
  	</array>
  	<key>CFBundleVersion</key>
 -	<string>30</string>
-+	<string>48</string>
++	<string>49</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -238234,10 +238311,10 @@ index d71f102..c21a244 100644
  	<key>UISupportedInterfaceOrientations</key>
 diff --git a/App/InstrumentSmartLayout.swift b/App/InstrumentSmartLayout.swift
 new file mode 100644
-index 0000000..b9d08c5
+index 0000000..eb5094d
 --- /dev/null
 +++ b/App/InstrumentSmartLayout.swift
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,377 @@
 +import CoreGraphics
 +import Foundation
 +import UIKit
@@ -238263,7 +238340,7 @@ index 0000000..b9d08c5
 +        let win = windowRect(out, canvas)
 +        let zone = zones(canvas: canvas, window: win)
 +
-+        var blocked: [CGRect] = []
++        var blocked: [CGRect] = gaugeBlocked(canvas)
 +        if let win { blocked.append(win.insetBy(dx: 8, dy: 8)) }
 +        var stackTop = zone.top.minY + 8
 +        var clockBottom = zone.right.minY
@@ -238305,7 +238382,7 @@ index 0000000..b9d08c5
 +        let win = windowRect(theme, canvas)
 +        let zone = zones(canvas: canvas, window: win)
 +
-+        var blocked: [CGRect] = []
++        var blocked: [CGRect] = gaugeBlocked(canvas)
 +        if let win { blocked.append(win.insetBy(dx: 8, dy: 8)) }
 +        var stackTop = zone.top.minY + 8
 +        var clockBottom = zone.right.minY
@@ -238348,7 +238425,22 @@ index 0000000..b9d08c5
 +
 +    /// 阅读优先级：车主最常看的东西先占好位置。
 +    private static let order: [InstrumentThemeLayerKind] =
-+        [.speed, .clock, .rideTime, .text, .badge, .image, .ring]
++        [.speed, .clock, .rideTime, .text, .badge, .mirror, .image, .ring]
++
++    /// 1.36：仪表自己画的「原生码表（左下）」和「油量/水温表（右下）」是硬禁区，
++    /// 任何自定义图层都不许压上去。归一化坐标，左上原点。
++    private static let nativeGaugeZones: [CGRect] = [
++        CGRect(x: 0.0, y: 0.58, width: 0.30, height: 0.42),
++        CGRect(x: 0.76, y: 0.58, width: 0.24, height: 0.42)
++    ]
++
++    private static func gaugeBlocked(_ canvas: CGSize) -> [CGRect] {
++        return nativeGaugeZones.map {
++            CGRect(x: $0.minX * canvas.width, y: $0.minY * canvas.height,
++                   width: $0.width * canvas.width, height: $0.height * canvas.height)
++                .insetBy(dx: -6, dy: -6)
++        }
++    }
 +
 +    private static func canvasSize(of theme: InstrumentTheme) -> CGSize {
 +        CGSize(width: max(320, CGFloat(theme.canvasWidth)), height: max(240, CGFloat(theme.canvasHeight)))
@@ -238439,6 +238531,9 @@ index 0000000..b9d08c5
 +                return CGSize(width: image.size.width * scale, height: image.size.height * scale)
 +            }
 +            return CGSize(width: 170 * scale, height: 170 * scale)
++        case .mirror:
++            return CGSize(width: CGFloat(layer.mirrorW) * canvas.width + 8,
++                          height: CGFloat(layer.mirrorH) * canvas.height + 8)
 +        }
 +    }
 +
@@ -238500,6 +238595,13 @@ index 0000000..b9d08c5
 +            list.append(rect(cx: zone.right.midX, cy: zone.right.midY))
 +            list.append(rect(cx: zone.bottom.maxX - m - size.width / 2, cy: zone.bottom.midY))
 +            list.append(rect(cx: zone.left.midX, cy: zone.left.maxY - m - size.height / 2))
++            list.append(rect(cx: zone.full.midX, cy: zone.full.midY))
++        case .mirror:
++            // 默认就往「码表上方」「油表上方」这两个槽位放，正是车主说的固定位置。
++            list.append(rect(cx: zone.left.midX, cy: zone.left.maxY - m - size.height / 2))
++            list.append(rect(cx: zone.right.midX, cy: zone.right.maxY - m - size.height / 2))
++            list.append(rect(cx: zone.left.midX, cy: zone.top.maxY - m - size.height / 2))
++            list.append(rect(cx: zone.right.midX, cy: zone.right.minY + m + size.height / 2))
 +            list.append(rect(cx: zone.full.midX, cy: zone.full.midY))
 +        case .ring:
 +            list.append(rect(cx: zone.left.midX, cy: zone.left.midY))
@@ -238592,10 +238694,10 @@ index 0000000..b9d08c5
 +}
 diff --git a/App/InstrumentTheme.swift b/App/InstrumentTheme.swift
 new file mode 100644
-index 0000000..a6f41fb
+index 0000000..e13b79e
 --- /dev/null
 +++ b/App/InstrumentTheme.swift
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,585 @@
 +import CoreGraphics
 +import Foundation
 +import UIKit
@@ -238613,6 +238715,9 @@ index 0000000..a6f41fb
 +    case image
 +    case badge
 +    case ring
++    /// 1.36：把 CarPlay 画面里的一块区域（比如正在播放的音乐卡片）原样裁出来，
++    /// 缩放投到仪表上另一个位置——纯像素搬运，不需要解析 CarPlay 的媒体协议。
++    case mirror
 +
 +    var title: String {
 +        switch self {
@@ -238623,6 +238728,7 @@ index 0000000..a6f41fb
 +        case .image: return CWL("图片")
 +        case .badge: return CWL("徽标")
 +        case .ring: return CWL("圆环")
++        case .mirror: return CWL("画面镜像")
 +        }
 +    }
 +
@@ -238660,6 +238766,92 @@ index 0000000..a6f41fb
 +    var assetName = ""
 +    var filled = false
 +    var hidden = false
++
++    /// 画面镜像（kind == .mirror）用的参数。
++    /// 源区域相对「CarPlay 画面」归一化（左上原点），默认取画面中部一条：多数 CarPlay
++    /// 界面把「正在播放」卡片放在这一带，车主框一次就好。
++    var mirrorSourceX = 0.02
++    var mirrorSourceY = 0.52
++    var mirrorSourceW = 0.96
++    var mirrorSourceH = 0.30
++    /// 投到仪表上的尺寸，相对仪表画布宽高。
++    var mirrorW = 0.36
++    var mirrorH = 0.22
++    /// 圆角，相对投出高度的比例（0 = 直角）。
++    var mirrorCorner = 0.14
++
++    /// 自定义 init(from:) 会顶掉自动生成的 memberwise init，这里显式补回来（调用点都在用）。
++    init() {}
++
++    init(kind: InstrumentThemeLayerKind, text: String = "", x: Double = 0.5, y: Double = 0.5,
++         scale: Double = 1, opacity: Double = 1, fontSize: Double = 34,
++         colorHex: String = "#FFFFFF", assetName: String = "",
++         filled: Bool = false, hidden: Bool = false) {
++        self.kind = kind
++        self.text = text
++        self.x = x
++        self.y = y
++        self.scale = scale
++        self.opacity = opacity
++        self.fontSize = fontSize
++        self.colorHex = colorHex
++        self.assetName = assetName
++        self.filled = filled
++        self.hidden = hidden
++    }
++
++    /// 老皮肤 JSON 没有 mirror 这几个键，缺了要补默认值，不能让 decode 失败把整套皮肤丢掉。
++    enum CodingKeys: String, CodingKey {
++        case id, kind, text, x, y, scale, opacity, fontSize, colorHex, assetName, filled, hidden
++        case mirrorSourceX, mirrorSourceY, mirrorSourceW, mirrorSourceH
++        case mirrorW, mirrorH, mirrorCorner
++    }
++
++    init(from decoder: Decoder) throws {
++        let c = try decoder.container(keyedBy: CodingKeys.self)
++        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
++        kind = (try? c.decode(InstrumentThemeLayerKind.self, forKey: .kind)) ?? .text
++        text = (try? c.decode(String.self, forKey: .text)) ?? ""
++        x = (try? c.decode(Double.self, forKey: .x)) ?? 0.5
++        y = (try? c.decode(Double.self, forKey: .y)) ?? 0.5
++        scale = (try? c.decode(Double.self, forKey: .scale)) ?? 1
++        opacity = (try? c.decode(Double.self, forKey: .opacity)) ?? 1
++        fontSize = (try? c.decode(Double.self, forKey: .fontSize)) ?? 34
++        colorHex = (try? c.decode(String.self, forKey: .colorHex)) ?? "#FFFFFF"
++        assetName = (try? c.decode(String.self, forKey: .assetName)) ?? ""
++        filled = (try? c.decode(Bool.self, forKey: .filled)) ?? false
++        hidden = (try? c.decode(Bool.self, forKey: .hidden)) ?? false
++        mirrorSourceX = (try? c.decode(Double.self, forKey: .mirrorSourceX)) ?? 0.02
++        mirrorSourceY = (try? c.decode(Double.self, forKey: .mirrorSourceY)) ?? 0.52
++        mirrorSourceW = (try? c.decode(Double.self, forKey: .mirrorSourceW)) ?? 0.96
++        mirrorSourceH = (try? c.decode(Double.self, forKey: .mirrorSourceH)) ?? 0.30
++        mirrorW = (try? c.decode(Double.self, forKey: .mirrorW)) ?? 0.36
++        mirrorH = (try? c.decode(Double.self, forKey: .mirrorH)) ?? 0.22
++        mirrorCorner = (try? c.decode(Double.self, forKey: .mirrorCorner)) ?? 0.14
++    }
++
++    func encode(to encoder: Encoder) throws {
++        var c = encoder.container(keyedBy: CodingKeys.self)
++        try c.encode(id, forKey: .id)
++        try c.encode(kind, forKey: .kind)
++        try c.encode(text, forKey: .text)
++        try c.encode(x, forKey: .x)
++        try c.encode(y, forKey: .y)
++        try c.encode(scale, forKey: .scale)
++        try c.encode(opacity, forKey: .opacity)
++        try c.encode(fontSize, forKey: .fontSize)
++        try c.encode(colorHex, forKey: .colorHex)
++        try c.encode(assetName, forKey: .assetName)
++        try c.encode(filled, forKey: .filled)
++        try c.encode(hidden, forKey: .hidden)
++        try c.encode(mirrorSourceX, forKey: .mirrorSourceX)
++        try c.encode(mirrorSourceY, forKey: .mirrorSourceY)
++        try c.encode(mirrorSourceW, forKey: .mirrorSourceW)
++        try c.encode(mirrorSourceH, forKey: .mirrorSourceH)
++        try c.encode(mirrorW, forKey: .mirrorW)
++        try c.encode(mirrorH, forKey: .mirrorH)
++        try c.encode(mirrorCorner, forKey: .mirrorCorner)
++    }
 +
 +    var previewText: String {
 +        switch kind {
@@ -238889,6 +239081,33 @@ index 0000000..a6f41fb
 +    }
 +
 +    /// B 档专用：只画图层（透明的整幅图），压在 CarPlay 小窗上面。
++    /// v36：把皮肤里的「画面镜像」图层翻成输出层要的参数（归一化坐标）。
++    static func mirrors(theme: InstrumentTheme, size: CGSize) -> [SkinMirror] {
++        var out: [SkinMirror] = []
++        for layer in theme.layers where layer.kind == .mirror && !layer.hidden {
++            let w = max(0.05, CGFloat(layer.mirrorW) * CGFloat(layer.scale))
++            let h = max(0.05, CGFloat(layer.mirrorH) * CGFloat(layer.scale))
++            let dest = CGRect(x: CGFloat(layer.x) - w / 2, y: CGFloat(layer.y) - h / 2,
++                              width: w, height: h)
++            // 不用 CGRect.intersection/union/contains：新 SDK 里那几个在 package 保护下，编译不过。
++            let rawX = CGFloat(layer.mirrorSourceX)
++            let rawY = CGFloat(layer.mirrorSourceY)
++            let rawW = CGFloat(layer.mirrorSourceW)
++            let rawH = CGFloat(layer.mirrorSourceH)
++            let x0 = max(0, min(1, rawX))
++            let y0 = max(0, min(1, rawY))
++            let x1 = max(0, min(1, rawX + rawW))
++            let y1 = max(0, min(1, rawY + rawH))
++            let src = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
++            guard src.width > 0.02, src.height > 0.02 else { continue }
++            out.append(SkinMirror(source: src, dest: dest,
++                                  corner: CGFloat(layer.mirrorCorner),
++                                  border: layer.filled ? hexColor(layer.colorHex) : nil,
++                                  borderWidth: layer.filled ? 4 : 0))
++        }
++        return out
++    }
++
 +    static func layersImage(theme: InstrumentTheme, size: CGSize, reading: Reading,
 +                            includeHidden: Bool = false) -> CGImage? {
 +        guard size.width >= 64, size.height >= 64 else { return nil }
@@ -238963,6 +239182,9 @@ index 0000000..a6f41fb
 +        let scale = base * CGFloat(max(0.05, layer.scale))
 +
 +        switch layer.kind {
++        case .mirror:
++            // 画面镜像必须逐帧从 CarPlay 视频帧裁切，静态图层图里画不出来（见 CfmotoOutput.fittedImage）。
++            return
 +        case .ring:
 +            let radius = 120 * scale
 +            let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
@@ -239063,10 +239285,10 @@ index 0000000..a6f41fb
 +}
 diff --git a/App/InstrumentThemeEditor.swift b/App/InstrumentThemeEditor.swift
 new file mode 100644
-index 0000000..9cf8d6b
+index 0000000..ee5926b
 --- /dev/null
 +++ b/App/InstrumentThemeEditor.swift
-@@ -0,0 +1,642 @@
+@@ -0,0 +1,689 @@
 +import PhotosUI
 +import SwiftUI
 +import UIKit
@@ -239253,6 +239475,12 @@ index 0000000..9cf8d6b
 +                    .stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
 +                    .frame(width: 120, height: 60)
 +            }
++        case .mirror:
++            RoundedRectangle(cornerRadius: 8)
++                .stroke(color(layer.colorHex), style: StrokeStyle(lineWidth: 1, dash: [5, 3]))
++                .frame(width: 170 * base, height: 96 * base)
++                .overlay(Text(CWL("画面镜像")).font(.system(size: 10)).foregroundColor(color(layer.colorHex)))
++                .opacity(layer.opacity)
 +        }
 +    }
 +
@@ -239395,6 +239623,46 @@ index 0000000..9cf8d6b
 +            }
 +            if layer.kind == .badge {
 +                Toggle(CWL("填底色"), isOn: Binding(
++                    get: { theme.layers[index].filled },
++                    set: { theme.layers[index].filled = $0 }))
++                    .font(.system(size: 12))
++            }
++            if layer.kind == .mirror {
++                Text(CWL("从 CarPlay 画面里裁一块原样投到这里——把窗口里显示歌曲的那一片圈进去，封面、歌名、进度条会跟着画面实时走，不用接协议。源区域是相对 CarPlay 画面的比例。"))
++                    .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
++                HStack(spacing: 10) {
++                    Button(CWL("取画面底部")) {
++                        theme.layers[index].mirrorSourceX = 0.0
++                        theme.layers[index].mirrorSourceY = 0.68
++                        theme.layers[index].mirrorSourceW = 1.0
++                        theme.layers[index].mirrorSourceH = 0.28
++                    }
++                    .font(.system(size: 11, weight: .medium)).foregroundColor(HomeTheme.accent)
++                    Button(CWL("取画面中部")) {
++                        theme.layers[index].mirrorSourceX = 0.02
++                        theme.layers[index].mirrorSourceY = 0.30
++                        theme.layers[index].mirrorSourceW = 0.60
++                        theme.layers[index].mirrorSourceH = 0.40
++                    }
++                    .font(.system(size: 11, weight: .medium)).foregroundColor(HomeTheme.accent)
++                    Spacer()
++                }
++                slider(CWL("源左边距"), value: Binding(
++                    get: { theme.layers[index].mirrorSourceX },
++                    set: { theme.layers[index].mirrorSourceX = min(0.98, max(0, $0)) }), range: 0...0.9, format: "%.2f")
++                slider(CWL("源上边距"), value: Binding(
++                    get: { theme.layers[index].mirrorSourceY },
++                    set: { theme.layers[index].mirrorSourceY = min(0.98, max(0, $0)) }), range: 0...0.9, format: "%.2f")
++                slider(CWL("源宽度"), value: Binding(
++                    get: { theme.layers[index].mirrorSourceW },
++                    set: { theme.layers[index].mirrorSourceW = min(1, max(0.1, $0)) }), range: 0.1...1, format: "%.2f")
++                slider(CWL("源高度"), value: Binding(
++                    get: { theme.layers[index].mirrorSourceH },
++                    set: { theme.layers[index].mirrorSourceH = min(1, max(0.1, $0)) }), range: 0.1...1, format: "%.2f")
++                slider(CWL("圆角"), value: Binding(
++                    get: { theme.layers[index].mirrorCorner },
++                    set: { theme.layers[index].mirrorCorner = min(0.5, max(0, $0)) }), range: 0...0.5, format: "%.2f")
++                Toggle(CWL("加描边"), isOn: Binding(
 +                    get: { theme.layers[index].filled },
 +                    set: { theme.layers[index].filled = $0 }))
 +                    .font(.system(size: 12))
@@ -239634,6 +239902,7 @@ index 0000000..9cf8d6b
 +        case .badge: layer.fontSize = 22; layer.text = CWL("徽标"); layer.filled = true
 +        case .ring: layer.scale = 0.6
 +        case .image: showingPhotos = true
++        case .mirror: layer.filled = true
 +        }
 +        if smartLayoutOnAdd, layer.kind != .image {
 +            layer = InstrumentSmartLayout.place(layer, in: theme)
@@ -240086,7 +240355,7 @@ index ee177c4..12cab31 100644
                           label: title, discoversEasyConn: true, pxcVariant: .qj600RS)
          case .cfmoto500SR:
 diff --git a/App/NativeReceiver.swift b/App/NativeReceiver.swift
-index 6b8b2d1..7ae55c0 100644
+index 6b8b2d1..1f8b557 100644
 --- a/App/NativeReceiver.swift
 +++ b/App/NativeReceiver.swift
 @@ -1,9 +1,7 @@
@@ -240156,7 +240425,7 @@ index 6b8b2d1..7ae55c0 100644
  
      func setLocalVideoEnabled(_ enabled: Bool) {
          queue.async { [weak self] in
-@@ -97,221 +46,124 @@ final class NativeReceiver {
+@@ -97,221 +46,125 @@ final class NativeReceiver {
      }
      #endif
      // forceKeyFrame state: throttled sends, resent every second until a keyframe arrives.
@@ -240286,13 +240555,14 @@ index 6b8b2d1..7ae55c0 100644
 +    /// 新设计 1.35 · B 档「自定义仪表」：底图 + CarPlay 小窗 + 图层。
 +    /// 1.35.9：多了小窗描边（颜色 + 参考画布像素宽度），让小窗一眼可辨。
 +    func setSkinOverlay(back: CGImage?, front: CGImage?, window: CGRect?,
-+                        border: UIColor? = nil, borderWidth: CGFloat = 0) {
++                        border: UIColor? = nil, borderWidth: CGFloat = 0,
++                        mirrors: [SkinMirror] = []) {
 +        motorcyclePXC.setSkinOverlay(back: back, front: front, window: window,
-+                                     border: border, borderWidth: borderWidth)
++                                     border: border, borderWidth: borderWidth, mirrors: mirrors)
 +        cfmoto5.setSkinOverlay(back: back, front: front, window: window,
-+                               border: border, borderWidth: borderWidth)
++                               border: border, borderWidth: borderWidth, mirrors: mirrors)
 +        cfmoto62.setSkinOverlay(back: back, front: front, window: window,
-+                                border: border, borderWidth: borderWidth)
++                                border: border, borderWidth: borderWidth, mirrors: mirrors)
 +    }
  
      func setBMSOverlay(_ image: CGImage?, configuration: ANTBMSCardConfiguration) {
@@ -240432,7 +240702,7 @@ index 6b8b2d1..7ae55c0 100644
              self.videoOutput.onStruggling = { [weak self] peer, reason in DispatchQueue.main.async { self?.onBrowserStruggling?(peer, reason) } }
              if let target = configuration.zeehoAddress {
                  let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
-@@ -319,7 +171,6 @@ final class NativeReceiver {
+@@ -319,7 +172,6 @@ final class NativeReceiver {
                      model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                      width: configuration.width, height: configuration.height, rotation: 1)
                  if configuration.zeehoProfile == .zeeho62 {
@@ -240440,7 +240710,7 @@ index 6b8b2d1..7ae55c0 100644
                      let legacyPhone = Zeeho62Legacy.TailingPhoneInfo(package: phone.package, versionCode: phone.versionCode,
                          model: phone.model, systemVersion: phone.systemVersion, width: phone.width, height: phone.height, rotation: phone.rotation)
                      self.zeeho62.start(localAddress: configuration.address,
-@@ -327,30 +178,25 @@ final class NativeReceiver {
+@@ -327,30 +179,25 @@ final class NativeReceiver {
                          onState: { [weak self] in self?.onZeehoState?($0) },
                          onLog: { [weak self] in self?.log($0) },
                          requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "极核 6.2 寸解码恢复") },
@@ -240473,7 +240743,7 @@ index 6b8b2d1..7ae55c0 100644
                  let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                      versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                      model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-@@ -359,76 +205,37 @@ final class NativeReceiver {
+@@ -359,76 +206,37 @@ final class NativeReceiver {
                               onState: { [weak self] in self?.onCfmotoState?($0) },
                               onLog: { [weak self] in self?.log($0) },
                               requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "春风解码恢复") },
@@ -240567,7 +240837,7 @@ index 6b8b2d1..7ae55c0 100644
                  } else {
                      let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                      self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
-@@ -436,35 +243,14 @@ final class NativeReceiver {
+@@ -436,35 +244,14 @@ final class NativeReceiver {
                          eryaVideoPort: configuration.eryaVideoPort, eryaControlPort: configuration.eryaControlPort,
                          onState: state, onLog: log, requestKeyframe: keyframe)
                  }
@@ -240606,7 +240876,7 @@ index 6b8b2d1..7ae55c0 100644
              }
              if let target = configuration.tailingAddress {
                  self.tailing.onLog = { [weak self] in self?.log($0) }
-@@ -493,43 +279,6 @@ final class NativeReceiver {
+@@ -493,43 +280,6 @@ final class NativeReceiver {
                  self.carLife.start(targetAddress: configuration.carLifeAddress, width: configuration.width,
                                     height: configuration.height, fps: configuration.maxFPS)
              }
@@ -240650,7 +240920,7 @@ index 6b8b2d1..7ae55c0 100644
              if let address = configuration.carLinkRelayAddress {
                  self.carLink.onState = { [weak self] status in
                      self?.log(status)
-@@ -544,7 +293,7 @@ final class NativeReceiver {
+@@ -544,7 +294,7 @@ final class NativeReceiver {
                  self.videoOutput.start(port: port, securePort: configuration.secureVideoOutputPort,
                                         width: configuration.width, height: configuration.height, fps: configuration.maxFPS,
                                         performance: configuration.browserPerformance, showTouches: configuration.showTouches,
@@ -240659,7 +240929,7 @@ index 6b8b2d1..7ae55c0 100644
                                         airPlayStreamID: configuration.airPlayStreamID, airPlayAddress: configuration.address)
              }
              do { self.airPlayIdentity = advertise ? try AirPlayCredentials() : nil }
-@@ -563,14 +312,6 @@ final class NativeReceiver {
+@@ -563,14 +313,6 @@ final class NativeReceiver {
              self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: listening)
          }
      }
@@ -240674,7 +240944,7 @@ index 6b8b2d1..7ae55c0 100644
      private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
          let generation = self.generation
          do {
-@@ -609,12 +350,7 @@ final class NativeReceiver {
+@@ -609,12 +351,7 @@ final class NativeReceiver {
                          self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
                          candidate.cancel(); self.listener = nil
                          self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
@@ -240688,7 +240958,7 @@ index 6b8b2d1..7ae55c0 100644
                  default: break
                  }
              }
-@@ -627,18 +363,13 @@ final class NativeReceiver {
+@@ -627,18 +364,13 @@ final class NativeReceiver {
                  if case .hostPort(let host, _) = connection.endpoint { state.peerAddress = "\(host)" }
                  connection.stateUpdateHandler = { [weak self, weak connection] update in
                      guard let self, let connection else { return }
@@ -240709,7 +240979,7 @@ index 6b8b2d1..7ae55c0 100644
                      default: break
                      }
                  }
-@@ -652,42 +383,16 @@ final class NativeReceiver {
+@@ -652,42 +384,16 @@ final class NativeReceiver {
              } else { fail(CWL("无法创建监听器：{1}", [String(describing: error.localizedDescription)])) }
          } catch { fail(CWL("无法创建监听器：{1}", [String(describing: error)])) }
      }
@@ -240756,7 +241026,7 @@ index 6b8b2d1..7ae55c0 100644
              let report = self.touchSlots.update(source: source, points: points)
              guard !report.isEmpty else { return }
              let contacts = report.map { entry in
-@@ -699,53 +404,22 @@ final class NativeReceiver {
+@@ -699,53 +405,22 @@ final class NativeReceiver {
              self.activeMedia?.touch(contacts)
          }
      }
@@ -240824,7 +241094,7 @@ index 6b8b2d1..7ae55c0 100644
          }
      }
      /// Day/night appearance for CarPlay. Remembered across sessions and sent once the event channel is up.
-@@ -758,107 +432,155 @@ final class NativeReceiver {
+@@ -758,107 +433,155 @@ final class NativeReceiver {
      }
      /// Thread-safe entry for decoders (local display, browser viewers) that need a fresh keyframe.
      func requestKeyFrame(reason: String) {
@@ -241048,7 +241318,7 @@ index 6b8b2d1..7ae55c0 100644
          carLink.stop()
          #if DEBUG
          diagnosticStarted = ProcessInfo.processInfo.systemUptime
-@@ -866,14 +588,13 @@ final class NativeReceiver {
+@@ -866,14 +589,13 @@ final class NativeReceiver {
          diagnosticFrames = 0; diagnosticBytes = 0; diagnosticPreviousArrival = nil
          diagnosticGap = 0; diagnosticWork = 0; diagnosticMainDelay = 0; diagnosticMainWork = 0
          #endif
@@ -241064,7 +241334,7 @@ index 6b8b2d1..7ae55c0 100644
          var parser = RTSPParser()
          var authenticated = false
          var setup: PairSetup?
-@@ -896,7 +617,6 @@ final class NativeReceiver {
+@@ -896,7 +618,6 @@ final class NativeReceiver {
                           configuration: ReceiverConfiguration, identity: AccessoryIdentity) {
          connection.receive(minimumIncompleteLength: 1, maximumLength: 32768) { [weak self] data, _, complete, error in
              guard let self, self.connections[id] != nil else { return }
@@ -241072,7 +241342,7 @@ index 6b8b2d1..7ae55c0 100644
              do {
                  if let data, !data.isEmpty {
                      var input = data
-@@ -916,35 +636,16 @@ final class NativeReceiver {
+@@ -916,35 +637,16 @@ final class NativeReceiver {
                              state.cipher = ControlCipher(readKey: keys.read, writeKey: keys.write)
                              input = state.parser.takeBufferedData()
                              self.log(CWL("Pair-Verify 已通过，已启用加密控制"))
@@ -241110,7 +241380,7 @@ index 6b8b2d1..7ae55c0 100644
      private func respond(_ request: RTSPRequest, state: SessionState, configuration: ReceiverConfiguration,
                           identity: AccessoryIdentity) throws -> RTSPResponse {
          switch (request.method, request.target.components(separatedBy: "?")[0]) {
-@@ -954,162 +655,47 @@ final class NativeReceiver {
+@@ -954,162 +656,47 @@ final class NativeReceiver {
                  throw ProtocolError.malformed(CWL("在配件会话通过验证前收到 SETUP"))
              }
              if state.media == nil {
@@ -241294,7 +241564,7 @@ index 6b8b2d1..7ae55c0 100644
                      guard self.localVideoEnabled else { return }
                      if self.localSkipping {
                          guard keyframe, self.localInFlight < self.maximumLocalInFlight / 2 else { return }
-@@ -1141,33 +727,23 @@ final class NativeReceiver {
+@@ -1141,33 +728,23 @@ final class NativeReceiver {
                  }
                  state.media = media
              }
@@ -241384,7 +241654,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..3c7386c 100644
+index 2f2605b..5b81bc5 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -242700,7 +242970,7 @@ index 2f2605b..3c7386c 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.35.9 · 上游 1.2.2 底座 · 分区智能排版 + 醒目小窗描边 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.36.0 · 上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 原生表盘禁区 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -243205,7 +243475,7 @@ index 2f2605b..3c7386c 100644
          do { if saveWiFi { try WiFiCredentials.save(config.password, for: config.ssid) } }
          catch { statusLabel.text = CWL("无法安全保存 Wi-Fi 密码，请重试。"); return false }
          if saveWiFi {
-@@ -2310,99 +2294,478 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2310,99 +2294,479 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              log(CWL("无法保存身份导入结果：{1}", [String(describing: error.localizedDescription)]))
          }
      }
@@ -243369,7 +243639,8 @@ index 2f2605b..3c7386c 100644
 +            let front = InstrumentThemeRenderer.layersImage(theme: theme, size: size, reading: themeReading)
 +            receiver.setSkinOverlay(back: back, front: front, window: theme.windowRect,
 +                                    border: InstrumentThemeRenderer.hexColor(theme.windowBorderHex),
-+                                    borderWidth: CGFloat(theme.windowBorderWidth) * size.width / max(1, CGFloat(theme.canvasWidth)))
++                                    borderWidth: CGFloat(theme.windowBorderWidth) * size.width / max(1, CGFloat(theme.canvasWidth)),
++                                    mirrors: InstrumentThemeRenderer.mirrors(theme: theme, size: size))
 +            rideHUDAttached = true
 +            return
 +        }
@@ -243726,7 +243997,7 @@ index 2f2605b..3c7386c 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.35.9（上游 1.2.2 底座 · 分区智能排版 + 醒目小窗描边 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.36.0（上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
@@ -243764,7 +244035,7 @@ index 2f2605b..3c7386c 100644
          guard (1...196).contains(channel) else {
              revealSettings(); statusLabel.text = CWL("兼容信道请输入 1–196，或留空使用默认值 36。"); return
          }
-@@ -2428,7 +2791,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2428,7 +2792,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              httpsPort = nil
          }
          let requiresWiFiCredentials = needsNetworkDetails
@@ -243773,7 +244044,7 @@ index 2f2605b..3c7386c 100644
              stopVehicleProjection()
              statusLabel.text = CWL("请输入 Wi-Fi 密码；开放网络请选择“无密码”。")
              revealSettings(wifi: true); return
-@@ -2446,7 +2809,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2446,7 +2810,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              }
              guard saveSettings(config) else { return }
              if keepAliveSwitch.isOn { keepAlive.start() }
@@ -243782,7 +244053,7 @@ index 2f2605b..3c7386c 100644
              antBMS.recordingVehicleName = headUnitOutput.selectedTitle
              antBMS.setReceiving(true)
              receiverPicker.isEnabled = false; receiverBrowser.stop()
-@@ -2463,28 +2826,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2463,28 +2827,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
                  waitForLocalNetwork(waitingForVehicle: waitingForVehicle)
                  return
              }
@@ -243813,7 +244084,7 @@ index 2f2605b..3c7386c 100644
              do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
                  stopVehicleProjection()
                  log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
-@@ -2499,81 +2846,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2499,81 +2847,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              // Waiting until willResignActive can fail to acquire an audio session on CarAudio.
              if keepAliveSwitch.isOn { keepAlive.start() }
              view.endEditing(true)
@@ -243902,7 +244173,7 @@ index 2f2605b..3c7386c 100644
              return
          }
          guard let identity else { return }
-@@ -2594,15 +2886,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2594,15 +2887,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
          if keepAliveSwitch.isOn { keepAlive.start() }
          view.endEditing(true)
@@ -243921,7 +244192,7 @@ index 2f2605b..3c7386c 100644
              self.statusLabel.text = CWL("正在等待 iPhone 连接")
              if self.bluetoothSetupSwitch.isOn { self.bluetooth.start(configuration: live) }
          }
-@@ -2612,15 +2904,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2612,15 +2905,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      }
  
      private func refreshNinebotVehicleAutoWake() {
@@ -243937,7 +244208,7 @@ index 2f2605b..3c7386c 100644
          ninebotVehicleButton.isHidden = !supportsNinebotVehicle
          ninebotCardInstructions?.text = supportsNinebotVehicle ? Self.ninebotVehicleInstructions : ninebotInstructions
          if supportsNinebotVehicle {
-@@ -2637,14 +2920,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2637,14 +2921,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      }
  
      private func setUpNinebotVehicle() {
@@ -243953,7 +244224,7 @@ index 2f2605b..3c7386c 100644
          ninebotVehicleObservation = ninebotVehicle.$status
              .combineLatest(ninebotVehicle.$garage, ninebotVehicle.$phase, ninebotVehicle.$readyForButtonPress)
              .sink { [weak self] status, garage, _, readyForButton in
-@@ -2661,7 +2939,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2661,7 +2940,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      }
  
      @objc private func ninebotVehicleAutoWakeChanged() {
@@ -243962,7 +244233,7 @@ index 2f2605b..3c7386c 100644
          refreshNinebotVehicleAutoWake()
          reloadVisibleSettings()
      }
-@@ -2686,20 +2964,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2686,20 +2965,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          return outputMode.usesInstrumentWiFi ? ReceiverConfiguration.wifiIPv4Address() : browserAddress
      }
  
@@ -243983,7 +244254,7 @@ index 2f2605b..3c7386c 100644
          waitingForNetwork = true
          modeControl.isEnabled = false
          setEditing(false)
-@@ -2708,117 +2977,69 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2708,117 +2978,69 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              ? CWL("正在连接车辆。请在系统设置加入仪表 Wi-Fi。")
              : CWL("正在等待 Wi-Fi 分配 IP 地址…")
          networkStartupTask?.cancel()
@@ -244126,7 +244397,7 @@ index 2f2605b..3c7386c 100644
          waitingForNetwork = false
          clearStartupHint()
          airPlayReady = false
-@@ -2836,27 +3057,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2836,27 +3058,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          airPlayRetryButton.isHidden = true
          updateAirPlayStatus(CWL("等待启动 CarPlay。"))
          updateCarLifeStatus(CWL("等待启动 CarPlay。"))
@@ -244159,7 +244430,7 @@ index 2f2605b..3c7386c 100644
          receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
          receiverBrowser.stop()
          modeControl.isEnabled = true
-@@ -2864,6 +3082,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2864,6 +3083,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          modeChanged()
          statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("已停止")
          log(CWL("CarPlay 接收已停止"))
@@ -244170,7 +244441,7 @@ index 2f2605b..3c7386c 100644
      }
  
      private func clearStartupHint() {
-@@ -2886,50 +3108,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2886,50 +3109,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          startupHintTask = task
          DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: task)
      }
@@ -244236,7 +244507,7 @@ index 2f2605b..3c7386c 100644
          ensureInstrumentAutoStartTimer()
      }
      private func ensureInstrumentAutoStartTimer() {
-@@ -2943,17 +3138,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2943,17 +3139,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
      }
      private func probeInstrumentAutoStart() {
@@ -244257,7 +244528,7 @@ index 2f2605b..3c7386c 100644
          // Validate all normal start requirements before sending an experimental discovery request.
          if needsNetworkDetails {
              guard !(ssidField.text ?? "").isEmpty, openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else { return }
-@@ -2962,21 +3150,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2962,21 +3151,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          instrumentAutoStartProbing = true
          let generation = instrumentAutoStartGeneration
          DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -244288,7 +244559,7 @@ index 2f2605b..3c7386c 100644
              }
              DispatchQueue.main.async { [weak self] in
                  guard let self else { return }
-@@ -2987,13 +3170,242 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2987,13 +3171,242 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
                        UIApplication.shared.applicationState == .active, self.presentedViewController == nil,
                        self.instrumentAutoStartEndpoint()?.key == endpoint.key else { return }
                  self.instrumentAutoStartSuppressed = endpoint.key
@@ -244533,7 +244804,7 @@ index 2f2605b..3c7386c 100644
          ensureInstrumentAutoStartTimer()
          if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
          UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
-@@ -3038,16 +3450,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -3038,16 +3451,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          aspectRatioControl.isEnabled = value
          frameRateControl.isEnabled = value
          codecControl.isEnabled = value
@@ -244552,7 +244823,7 @@ index 2f2605b..3c7386c 100644
          zeehoSEPlusAutomaticSwitch.isEnabled = value
          zeeho62AutomaticSwitch.isEnabled = value
          zeehoSEPlusFrameRateControl.isEnabled = value
-@@ -3058,21 +3468,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -3058,21 +3469,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          zeehoAE4iFrameRateControl.isEnabled = value
          zeehoAE4iBitrateControl.isEnabled = value
          zeehoAE4iEncodeProfileControl.isEnabled = value
@@ -244583,7 +244854,7 @@ index 2f2605b..3c7386c 100644
          guard running else { return }
          // Normally already running; retry if foreground activation failed.
          if keepAliveSwitch.isOn { keepAlive.start() }
-@@ -3086,29 +3501,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -3086,29 +3502,27 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              log("极核仪表继续输出，手机预览已暂停；启用 BMS 卡片时使用兼容转码")
              return
          }
@@ -244621,7 +244892,7 @@ index 2f2605b..3c7386c 100644
              pendingRestartReason = nil
              restartCarPlay(reason: reason, forPerformance: true)
          } else {
-@@ -3130,7 +3543,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -3130,7 +3544,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          let timing = pictureInPictureTiming.selectedSegmentIndex
          pictureInPicture.setAutomatic(running && displayedVideo && timing != 0)
@@ -244633,7 +244904,7 @@ index 2f2605b..3c7386c 100644
                presentedViewController == nil else { return }
          didRequestImmediatePiP = true
          _ = pictureInPicture.start()
-@@ -3184,7 +3600,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -3184,7 +3601,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          restartCarPlay(reason: reason, forPerformance: true)
      }
@@ -244642,7 +244913,7 @@ index 2f2605b..3c7386c 100644
          guard running, modeControl.selectedSegmentIndex == 1 else { return }
          if forPerformance {
              guard autoRestarts < 2 else { return }
-@@ -3192,49 +3608,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -3192,49 +3609,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          }
          log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
          let keepScreen = reportedScreen, keepViewer = primaryViewer, level = lightLevel, count = autoRestarts
@@ -244694,7 +244965,7 @@ index 2f2605b..3c7386c 100644
          }
      }
  
-@@ -3262,97 +3644,87 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -3262,97 +3645,87 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          skippedLocalVideo = false
      }
      @objc private func foregrounded() {
@@ -244837,7 +245108,7 @@ index 2f2605b..3c7386c 100644
          NSLog("[CarWithin] %@", message)
      }
  }
-@@ -3363,33 +3735,30 @@ extension ReceiverViewController {
+@@ -3363,33 +3736,30 @@ extension ReceiverViewController {
      /// Initial values and change handlers for every setting control. The controls live on the
      /// settings pages; the rest of this controller reads them directly.
      fileprivate func configureSettingsControls() {
@@ -244889,7 +245160,7 @@ index 2f2605b..3c7386c 100644
          let defaults = UserDefaults.standard
          if !defaults.bool(forKey: "didApplyLeftHandDefaultV2") {
              defaults.set(false, forKey: "rightHandDrive"); defaults.set(true, forKey: "didApplyLeftHandDefaultV2")
-@@ -3416,10 +3785,9 @@ extension ReceiverViewController {
+@@ -3416,10 +3786,9 @@ extension ReceiverViewController {
              BrowserPerformance(rawValue: defaults.string(forKey: "browserPerformance") ?? "") ?? .auto) ?? 0
          autoRestartSwitch.isOn = defaults.object(forKey: "autoRestart") as? Bool ?? false
          showTouchesSwitch.isOn = defaults.bool(forKey: "showTouches")
@@ -244901,7 +245172,7 @@ index 2f2605b..3c7386c 100644
          displayControls.forEach { $0.addTarget(self, action: #selector(displaySettingChanged), for: .valueChanged) }
          appearanceControl.selectedSegmentIndex = defaults.integer(forKey: "carPlayAppearance")
          appearanceControl.addTarget(self, action: #selector(appearanceChanged), for: .valueChanged)
-@@ -3440,25 +3808,56 @@ extension ReceiverViewController {
+@@ -3440,25 +3809,56 @@ extension ReceiverViewController {
          pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
          keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
          keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
@@ -244972,7 +245243,7 @@ index 2f2605b..3c7386c 100644
              field.text = defaults.string(forKey: key) ?? "192.168.0.1"
              field.keyboardType = .decimalPad
              field.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
-@@ -3482,6 +3881,18 @@ extension ReceiverViewController {
+@@ -3482,6 +3882,18 @@ extension ReceiverViewController {
          let savedAE4iProfile = ZeehoEncodeProfile(rawValue: defaults.integer(forKey: "zeehoAE4iEncodeProfile")) ?? .baseline
          zeehoAE4iEncodeProfileControl.selectedSegmentIndex = ZeehoEncodeProfile.allCases.firstIndex(of: savedAE4iProfile) ?? 0
          zeehoAE4iEncodeProfileControl.addTarget(self, action: #selector(zeehoAE4iSettingsChanged), for: .valueChanged)
@@ -244991,7 +245262,7 @@ index 2f2605b..3c7386c 100644
          zeehoSEPlusVideoModeControl.addTarget(self, action: #selector(zeehoVideoSettingsChanged), for: .valueChanged)
          for field in [eryaVideoPortField, eryaControlPortField] {
              field.keyboardType = .numberPad
-@@ -3490,9 +3901,6 @@ extension ReceiverViewController {
+@@ -3490,9 +3902,6 @@ extension ReceiverViewController {
          motorcycleAddressField.keyboardType = .decimalPad
          motorcycleAddressField.addTarget(self, action: #selector(saveMotorcycleAddress), for: .editingDidEnd)
          loadMotorcycleAddress()
@@ -245001,7 +245272,7 @@ index 2f2605b..3c7386c 100644
          cfmotoAddressField.text = defaults.string(forKey: "cfmotoAddress") ?? "192.168.0.1"
          cfmotoAddressField.keyboardType = .decimalPad
          cfmotoAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
-@@ -3503,9 +3911,6 @@ extension ReceiverViewController {
+@@ -3503,9 +3912,6 @@ extension ReceiverViewController {
          ninebot43AddressField.keyboardType = .decimalPad
          ninebot43AddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
          tailingAddressField.text = defaults.string(forKey: "tailingAddress") ?? "192.168.1.1"
@@ -245011,7 +245282,7 @@ index 2f2605b..3c7386c 100644
          tailingAddressField.keyboardType = .decimalPad
          tailingAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
          defaults.register(defaults: [Self.ninebotVehicleAutoWakeKey: true])
-@@ -3517,20 +3922,11 @@ extension ReceiverViewController {
+@@ -3517,20 +3923,11 @@ extension ReceiverViewController {
          zxmotoPortField.keyboardType = .numberPad
          zxmotoPortField.addTarget(self, action: #selector(saveZXMotoSettings), for: .editingDidEnd)
          updateZxMotoStatus(CWL("等待启动 CarPlay。"))
@@ -245032,7 +245303,7 @@ index 2f2605b..3c7386c 100644
          videoOutputSwitch.isOn = defaults.object(forKey: "videoOutputEnabled") as? Bool ?? true
          videoOutputSwitch.addTarget(self, action: #selector(videoOutputToggled), for: .valueChanged)
          videoOutputPortField.text = String(defaults.object(forKey: "videoOutputPort") as? Int ?? 9888)
-@@ -3549,7 +3945,7 @@ extension ReceiverViewController {
+@@ -3549,7 +3946,7 @@ extension ReceiverViewController {
          }
          nameField.addTarget(self, action: #selector(receiverNameChanged), for: .editingDidEnd)
          channelField.keyboardType = .numberPad
@@ -245041,7 +245312,7 @@ index 2f2605b..3c7386c 100644
              $0.returnKeyType = .done
              $0.addTarget($0, action: #selector(UIResponder.resignFirstResponder), for: .editingDidEndOnExit)
              if $0.inputAccessoryView == nil {
-@@ -3565,19 +3961,14 @@ extension ReceiverViewController {
+@@ -3565,19 +3962,14 @@ extension ReceiverViewController {
      }
  
      @objc private func saveHeadUnitOutput() {
@@ -245062,7 +245333,7 @@ index 2f2605b..3c7386c 100644
          refreshVideoOutputSummary()
      }
      @objc private func zeehoFrameRateChanged() {
-@@ -3603,6 +3994,25 @@ extension ReceiverViewController {
+@@ -3603,6 +3995,25 @@ extension ReceiverViewController {
          refreshVideoOutputSummary()
          reloadVisibleSettings()
      }
@@ -245088,7 +245359,7 @@ index 2f2605b..3c7386c 100644
      @objc private func zeehoAutomaticAddressChanged() {
          UserDefaults.standard.set(zeehoSEPlusAutomaticSwitch.isOn, forKey: "zeehoSEPlusAutomaticAddress")
          UserDefaults.standard.set(zeeho62AutomaticSwitch.isOn, forKey: "zeeho62AutomaticAddress")
-@@ -3614,17 +4024,9 @@ extension ReceiverViewController {
+@@ -3614,17 +4025,9 @@ extension ReceiverViewController {
          eryaVideoPortField.text = UserDefaults.standard.string(forKey: motorcycleAddressKey + "-videoPort") ?? "11111"
          eryaControlPortField.text = UserDefaults.standard.string(forKey: motorcycleAddressKey + "-controlPort") ?? "11113"
          motorcycleAddressField.text = UserDefaults.standard.string(forKey: motorcycleAddressKey) ?? outputMode.motorcycleProfile?.defaultAddress ?? ""
@@ -245109,7 +245380,7 @@ index 2f2605b..3c7386c 100644
      }
      @objc private func saveMotorcycleAddress() {
          guard let key = motorcycleLoadedAddressKey else { return }
-@@ -3787,8 +4189,6 @@ extension ReceiverViewController {
+@@ -3787,8 +4190,6 @@ extension ReceiverViewController {
      }
  
      @objc private func headUnitOutputChanged() {
@@ -245118,7 +245389,7 @@ index 2f2605b..3c7386c 100644
          saveMotorcycleAddress()
          motorcycleScanGeneration += 1; motorcycleScanner?.stop(); motorcycleScanner = nil
          loadMotorcycleAddress()
-@@ -3867,207 +4267,19 @@ extension ReceiverViewController {
+@@ -3867,207 +4268,19 @@ extension ReceiverViewController {
          return controller
      }
  
@@ -245337,7 +245608,7 @@ index 2f2605b..3c7386c 100644
      }
  
      private func usagePage() -> SettingsPageController {
-@@ -4081,7 +4293,7 @@ extension ReceiverViewController {
+@@ -4081,7 +4294,7 @@ extension ReceiverViewController {
                  ]),
                  SettingsSection(CWL("2. 选一种输出"), [
                      .guide(CWL("浏览器"), icon: ("globe", .systemTeal),
@@ -245346,7 +245617,7 @@ index 2f2605b..3c7386c 100644
                      .guide(CWL("车机或仪表"), icon: ("car.fill", .systemIndigo),
                             CWL("使用仪表时先加入仪表 Wi-Fi，再按首页连接卡的顺序操作。CarLife 先打开车机上的 CarLife；AirPlay 在首页选接收设备。"))
                  ]),
-@@ -4195,64 +4407,65 @@ extension ReceiverViewController {
+@@ -4195,64 +4408,65 @@ extension ReceiverViewController {
  
      fileprivate func rootSettingsPage() -> SettingsPageController {
          page(CWL("设置")) { [unowned self] in
@@ -245451,7 +245722,7 @@ index 2f2605b..3c7386c 100644
                      .externalLink(CWL("反馈与建议"), icon: ("bubble.left.and.bubble.right.fill", .systemBlue)) {
                          UIApplication.shared.open(URL(string: "https://v.wjx.cn/vm/e5IX6eZ.aspx")!)
                      },
-@@ -4262,36 +4475,70 @@ extension ReceiverViewController {
+@@ -4262,36 +4476,70 @@ extension ReceiverViewController {
          }
      }
  
@@ -245539,7 +245810,7 @@ index 2f2605b..3c7386c 100644
              }
              if let profile = outputMode.zeehoProfile {
                  let size = profile != .zeeho62 ? "跟随仪表上报尺寸" : profile.preferredSize.description
-@@ -4316,9 +4563,6 @@ extension ReceiverViewController {
+@@ -4316,9 +4564,6 @@ extension ReceiverViewController {
                      SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
                  ]
              }
@@ -245549,7 +245820,7 @@ index 2f2605b..3c7386c 100644
              if outputMode == .tailing {
                  return [
                      SettingsSection(CWL("台铃 4.3 寸"), footer: CWL("选择台铃输出时自动使用匹配的画面参数；切回其他输出后恢复原设置。"), [
-@@ -4336,15 +4580,7 @@ extension ReceiverViewController {
+@@ -4336,15 +4581,7 @@ extension ReceiverViewController {
                  ]
              }
              var size: [SettingsRow] = [.control(CWL("画面尺寸"), icon: ("aspectratio.fill", .systemGreen), sizeModeControl)]
@@ -245565,7 +245836,7 @@ index 2f2605b..3c7386c 100644
              if UIDevice.current.userInterfaceIdiom == .pad, modeControl.selectedSegmentIndex != 2 {
                  size.append(.control(CWL("CarPlay 方向"), icon: ("rotate.right.fill", .systemGreen), orientationControl))
              }
-@@ -4355,15 +4591,14 @@ extension ReceiverViewController {
+@@ -4355,15 +4592,14 @@ extension ReceiverViewController {
                      : CWL("选择比例后按分辨率档位计算尺寸，短边至少 320 像素，实际值见下方。2K/4K 会增加发热和带宽。"))
                      + (!followsCarScreen && outputMode != .browser ? CWL("\n此输出受 1920×1080 限制，较长的竖屏比例以实际尺寸为准。") : "")
                      + CWL("\n下次启动：{1}×{2} · {3} FPS · {4}", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName)]), size),
@@ -245583,7 +245854,7 @@ index 2f2605b..3c7386c 100644
                      .control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)
                  ]),
                  SettingsSection(footer: editingLockedFooter, [])
-@@ -4372,15 +4607,11 @@ extension ReceiverViewController {
+@@ -4372,15 +4608,11 @@ extension ReceiverViewController {
      }
  
      /// Row on the display page that opens the CarPlay area editor for the current output.
@@ -245600,7 +245871,7 @@ index 2f2605b..3c7386c 100644
                  guard !area.isFull else { return CWL("全屏") }
                  let rect = area.rect(width: plan.width, height: plan.height)
                  return "\(rect.width)×\(rect.height)"
-@@ -4391,7 +4622,6 @@ extension ReceiverViewController {
+@@ -4391,7 +4623,6 @@ extension ReceiverViewController {
      /// Margins of the CarPlay area inside the output frame, saved per output.
      fileprivate func viewAreaPage() -> SettingsPageController {
          let output = outputMode.rawValue
@@ -245608,7 +245879,7 @@ index 2f2605b..3c7386c 100644
          let preview = ViewAreaPreview()
          let summary = StatusLabel()
          summary.numberOfLines = 0
-@@ -4400,22 +4630,22 @@ extension ReceiverViewController {
+@@ -4400,22 +4631,22 @@ extension ReceiverViewController {
          return page(CWL("CarPlay 显示区域")) { [unowned self] in
              let plan = self.planDisplay(for: self.targetScreen)
              func refresh() {
@@ -245635,7 +245906,7 @@ index 2f2605b..3c7386c 100644
                      refresh()
                  }, for: .valueChanged)
                  return .control(title, stepper)
-@@ -4431,7 +4661,7 @@ extension ReceiverViewController {
+@@ -4431,7 +4662,7 @@ extension ReceiverViewController {
                  ]),
                  SettingsSection([.action(CWL("恢复全屏"), icon: ("arrow.up.left.and.arrow.down.right", .systemGray)) { [unowned self] in
                      guard !self.running else { return }
@@ -245644,7 +245915,7 @@ index 2f2605b..3c7386c 100644
                      (self.settingsNavigation?.topViewController as? SettingsPageController)?.reload()
                  }])
              ]
-@@ -4526,163 +4756,8 @@ extension ReceiverViewController {
+@@ -4526,163 +4757,8 @@ extension ReceiverViewController {
          }
      }
  
@@ -245809,7 +246080,7 @@ index 2f2605b..3c7386c 100644
              var sections: [SettingsSection] = []
              if modeControl.selectedSegmentIndex != 2 {
                  sections.append(SettingsSection(footer: CWL("车辆名称显示在 iPhone 的 CarPlay 车辆列表中。"), [
-@@ -4783,8 +4858,7 @@ extension ReceiverViewController {
+@@ -4783,8 +4859,7 @@ extension ReceiverViewController {
              fields += [
                  .field(CWL("Wi-Fi 名称"), ssidField),
                  .field(CWL("密码"), passwordField, placeholder: CWL("开放网络留空")),
@@ -245819,7 +246090,7 @@ index 2f2605b..3c7386c 100644
              ]
              var sections: [SettingsSection] = []
              if !current.isEmpty { sections.append(SettingsSection(current)) }
-@@ -4863,470 +4937,117 @@ extension ReceiverViewController {
+@@ -4863,470 +4938,117 @@ extension ReceiverViewController {
  
      fileprivate func headUnitPage() -> SettingsPageController {
          page(CWL("输出设置")) { [unowned self] in
@@ -246389,7 +246660,7 @@ index 2f2605b..3c7386c 100644
              }
          }
      }
-@@ -5345,10 +5066,8 @@ extension ReceiverViewController {
+@@ -5345,10 +5067,8 @@ extension ReceiverViewController {
          if configuration.motorcycleProfile != nil { updateMotorcycleStatus(CWL("正在连接摩托车仪表…")) }
          if configuration.cfmotoProfile != nil { updateCfmotoStatus("正在推流到春风仪表…") }
          if configuration.ninebotAddress != nil { updateNinebotStatus(CWL("正在连接九号仪表…")) }
@@ -246401,7 +246672,7 @@ index 2f2605b..3c7386c 100644
          if configuration.carLifeEnabled {
              updateCarLifeStatus(CWL("正在等待车机连接…"))
          }
-@@ -5420,7 +5139,6 @@ extension ReceiverViewController {
+@@ -5420,7 +5140,6 @@ extension ReceiverViewController {
          DispatchQueue.main.async { [weak self] in
              guard let self else { return }
              self.refreshAirPlayPlaybackStatus()
@@ -246409,7 +246680,7 @@ index 2f2605b..3c7386c 100644
              self.log("当前声音路由：\(self.audioRouteDescription)")
              self.reloadVisibleSettings()
          }
-@@ -5498,110 +5216,6 @@ extension ReceiverViewController {
+@@ -5498,110 +5217,6 @@ extension ReceiverViewController {
          ]
      }
  
@@ -246520,7 +246791,7 @@ index 2f2605b..3c7386c 100644
      private func browserOutputSections() -> [SettingsSection] {
          let controls: [SettingsRow] = [
              .control(CWL("局域网接收页"), icon: ("globe", .systemTeal), videoOutputSwitch)
-@@ -5730,25 +5344,21 @@ extension ReceiverViewController {
+@@ -5730,25 +5345,21 @@ extension ReceiverViewController {
  
      fileprivate func logPage() -> SettingsPageController {
          let controller = page(CWL("日志")) { [unowned self] in
@@ -246560,7 +246831,7 @@ index 2f2605b..3c7386c 100644
              ]
          }
          logView.constraints.filter { $0.firstAttribute == .height }.forEach { $0.constant = 380 }
-@@ -5759,122 +5369,11 @@ extension ReceiverViewController {
+@@ -5759,122 +5370,11 @@ extension ReceiverViewController {
          return controller
      }
  
@@ -246687,7 +246958,7 @@ index 2f2605b..3c7386c 100644
              .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                  self.testSameDeviceTransport()
              }
-@@ -5896,14 +5395,6 @@ extension ReceiverViewController {
+@@ -5896,14 +5396,6 @@ extension ReceiverViewController {
              String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
          }
          var rows: [SettingsRow] = [
@@ -246702,7 +246973,7 @@ index 2f2605b..3c7386c 100644
              .page(CWL("日志"), icon: ("doc.text.fill", .systemGray)) { [unowned self] in self.logPage() }
          ]
          if supportsNinebotVehicle {
-@@ -5915,8 +5406,33 @@ extension ReceiverViewController {
+@@ -5915,8 +5407,33 @@ extension ReceiverViewController {
          rows += [
              .info(CWL("浏览器页面"), BrowserReceiverPage.version),
              .info(CWL("设备"), "\(model) · iOS \(UIDevice.current.systemVersion)"),
@@ -246737,7 +247008,7 @@ index 2f2605b..3c7386c 100644
      }
  
      private func diagnosticsPage() -> SettingsPageController {
-@@ -5929,6 +5445,14 @@ extension ReceiverViewController {
+@@ -5929,6 +5446,14 @@ extension ReceiverViewController {
          page(CWL("关于")) { [unowned self] in
              [
                  SettingsSection([.view(self.aboutIdentityCard())]),
@@ -246752,7 +247023,7 @@ index 2f2605b..3c7386c 100644
                  SettingsSection(footer: "Copyright © 2026 xmz28", self.aboutLinks())
              ]
          }
-@@ -5982,17 +5506,6 @@ extension ReceiverViewController {
+@@ -5982,17 +5507,6 @@ extension ReceiverViewController {
  
  extension ReceiverViewController: UIDocumentPickerDelegate {
      func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -246770,7 +247041,7 @@ index 2f2605b..3c7386c 100644
          guard let url = urls.first, !running else { return }
          let access = url.startAccessingSecurityScopedResource()
          defer { if access { url.stopAccessingSecurityScopedResource() } }
-@@ -6031,29 +5544,6 @@ extension ReceiverViewController: UIAdaptivePresentationControllerDelegate {
+@@ -6031,29 +5545,6 @@ extension ReceiverViewController: UIAdaptivePresentationControllerDelegate {
      }
  }
  
@@ -246800,7 +247071,7 @@ index 2f2605b..3c7386c 100644
  extension ReceiverViewController: PHPickerViewControllerDelegate {
      func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
          guard let provider = results.first?.itemProvider else {
-@@ -6062,26 +5552,7 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
+@@ -6062,26 +5553,7 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
          }
          let identifier = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .image) == true }
              ?? UTType.image.identifier
@@ -246827,7 +247098,7 @@ index 2f2605b..3c7386c 100644
              self?.importVehicleIcon(from: provider, typeIdentifier: identifier)
          }
      }
-@@ -6109,27 +5580,12 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
+@@ -6109,27 +5581,12 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
  private final class InstrumentQRScannerViewController: UIViewController, DataScannerViewControllerDelegate {
      private let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
                                                      isGuidanceEnabled: true)
@@ -246857,7 +247128,7 @@ index 2f2605b..3c7386c 100644
          self.onUnavailable = onUnavailable
          super.init(nibName: nil, bundle: nil)
      }
-@@ -6138,7 +5594,7 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -6138,7 +5595,7 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
  
      override func viewDidLoad() {
          super.viewDidLoad()
@@ -246866,7 +247137,7 @@ index 2f2605b..3c7386c 100644
          navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
          scanner.delegate = self
          addChild(scanner)
-@@ -6168,8 +5624,9 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -6168,8 +5625,9 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
          for item in addedItems {
              guard case .barcode(let barcode) = item, let text = barcode.payloadStringValue,
@@ -246878,7 +247149,7 @@ index 2f2605b..3c7386c 100644
              return
          }
      }
-@@ -6188,3 +5645,132 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
+@@ -6188,3 +5646,132 @@ private final class InstrumentQRScannerViewController: UIViewController, DataSca
      }
  }
  #endif
