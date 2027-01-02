@@ -236652,7 +236652,7 @@ index 491bce4..d8bfe4e 100644
  
      func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 69a1d99..5cceecc 100644
+index 69a1d99..e30e528 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -1,7 +1,22 @@
@@ -238096,7 +238096,7 @@ index 69a1d99..5cceecc 100644
              let buffer: CVPixelBuffer
              if let existing = scaledBuffer, scaledBufferSize == (width, height) {
                  buffer = existing
-@@ -836,31 +1100,184 @@ final class CfmotoOutput {
+@@ -836,31 +1100,186 @@ final class CfmotoOutput {
                  buffer = created
              }
              let source = CIImage(cvPixelBuffer: image)
@@ -238189,10 +238189,12 @@ index 69a1d99..5cceecc 100644
 +                    let vw = video.extent.width
 +                    let vh = video.extent.height
 +                    for m in mirrors {
-+                        let srcRect = CGRect(x: m.source.minX * vw,
-+                                             y: vh - (m.source.maxY * vh),
-+                                             width: m.source.width * vw,
-+                                             height: m.source.height * vh).integral
++                        // 手写取整，不用 CGRect.integral：新 SDK 里有些 CGRect 扩展被包保护。
++                        let left = floor(m.source.minX * vw)
++                        let top = floor(vh - (m.source.maxY * vh))
++                        let right = ceil(m.source.maxX * vw)
++                        let bottom = ceil(vh - (m.source.minY * vh))
++                        let srcRect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
 +                        guard srcRect.width > 4, srcRect.height > 4 else { continue }
 +                        let dest = CGRect(x: m.dest.minX * bounds.width,
 +                                          y: bounds.height - (m.dest.maxY * bounds.height),
@@ -238746,10 +238748,10 @@ index 0000000..eebd5e7
 +}
 diff --git a/App/InstrumentTheme.swift b/App/InstrumentTheme.swift
 new file mode 100644
-index 0000000..e13b79e
+index 0000000..f6f682c
 --- /dev/null
 +++ b/App/InstrumentTheme.swift
-@@ -0,0 +1,585 @@
+@@ -0,0 +1,644 @@
 +import CoreGraphics
 +import Foundation
 +import UIKit
@@ -238962,6 +238964,65 @@ index 0000000..e13b79e
 +            InstrumentThemeLayer(kind: .rideTime, text: "", x: 0.16, y: 0.84, scale: 1.0, opacity: 0.9,
 +                                 fontSize: 22, colorHex: "#FFFFFF")
 +        ]))
++    }
++}
++
++/// 一键配色预设：只换颜色——小窗描边、读数与卡片颜色、纯色底。
++/// 图层位置、尺寸、文案一律不动，所以自定义皮肤照旧保留，预设只是「换色」这一个动作。
++struct InstrumentThemePreset: Identifiable, Equatable {
++    let id: String
++    let name: String
++    let borderHex: String
++    let accentHex: String
++    let textHex: String
++    let backgroundHex: String
++
++    init(id: String, name: String, borderHex: String, accentHex: String, textHex: String, backgroundHex: String) {
++        self.id = id
++        self.name = name
++        self.borderHex = borderHex
++        self.accentHex = accentHex
++        self.textHex = textHex
++        self.backgroundHex = backgroundHex
++    }
++}
++
++extension InstrumentThemePreset {
++    /// 10 套，按设计稿顺序排；切换只改颜色，不动坐标。
++    static let all: [InstrumentThemePreset] = [
++        InstrumentThemePreset(id: "steel-cyan", name: CWL("深灰亮青"), borderHex: "#00E5FF", accentHex: "#00E5FF", textHex: "#FFFFFF", backgroundHex: "#12161B"),
++        InstrumentThemePreset(id: "black-orange", name: CWL("纯黑橙白"), borderHex: "#FF7A18", accentHex: "#FF7A18", textHex: "#FFFFFF", backgroundHex: "#0A0A0B"),
++        InstrumentThemePreset(id: "neon-violet", name: CWL("霓虹粉紫"), borderHex: "#FF5FD2", accentHex: "#B267FF", textHex: "#FFFFFF", backgroundHex: "#1B1030"),
++        InstrumentThemePreset(id: "deep-ice", name: CWL("深空冰蓝"), borderHex: "#4FC3F7", accentHex: "#4FC3F7", textHex: "#EAF6FF", backgroundHex: "#0B1622"),
++        InstrumentThemePreset(id: "army-yellow", name: CWL("军绿亮黄"), borderHex: "#FFD400", accentHex: "#FFD400", textHex: "#F2F5E9", backgroundHex: "#1E241B"),
++        InstrumentThemePreset(id: "dark-red", name: CWL("暗红金属"), borderHex: "#E53935", accentHex: "#E53935", textHex: "#F5EDED", backgroundHex: "#0F0B0B"),
++        InstrumentThemePreset(id: "light-blue", name: CWL("浅灰日间"), borderHex: "#1E88E5", accentHex: "#1E88E5", textHex: "#12212E", backgroundHex: "#F2F5F8"),
++        InstrumentThemePreset(id: "violet-green", name: CWL("紫罗兰绿"), borderHex: "#39FF88", accentHex: "#39FF88", textHex: "#F4F0FF", backgroundHex: "#1A1030"),
++        InstrumentThemePreset(id: "carbon-gold", name: CWL("碳纤金色"), borderHex: "#D4AF37", accentHex: "#D4AF37", textHex: "#F5EFDF", backgroundHex: "#101010"),
++        InstrumentThemePreset(id: "cyan-gradient", name: CWL("青蓝渐变"), borderHex: "#22D3EE", accentHex: "#22D3EE", textHex: "#FFFFFF", backgroundHex: "#06121C")
++    ]
++}
++
++extension InstrumentTheme {
++    /// 套用配色预设。图层坐标、尺寸、文案、图片全都不动；只有纯色底（没铺图片）才换底色。
++    func applying(_ preset: InstrumentThemePreset) -> InstrumentTheme {
++        var out = self
++        out.windowBorderHex = preset.borderHex
++        out.updatedAt = Date()
++        if out.backgroundImageName.isEmpty, out.backgroundOpacity > 0.01 {
++            out.backgroundHex = preset.backgroundHex
++        }
++        for i in out.layers.indices {
++            switch out.layers[i].kind {
++            case .speed, .clock, .rideTime, .text:
++                out.layers[i].colorHex = preset.textHex
++            case .badge, .ring, .mirror:
++                out.layers[i].colorHex = preset.accentHex
++            case .image:
++                break
++            }
++        }
++        return out
 +    }
 +}
 +
@@ -239337,10 +239398,10 @@ index 0000000..e13b79e
 +}
 diff --git a/App/InstrumentThemeEditor.swift b/App/InstrumentThemeEditor.swift
 new file mode 100644
-index 0000000..ee5926b
+index 0000000..8e0c52e
 --- /dev/null
 +++ b/App/InstrumentThemeEditor.swift
-@@ -0,0 +1,689 @@
+@@ -0,0 +1,731 @@
 +import PhotosUI
 +import SwiftUI
 +import UIKit
@@ -239614,6 +239675,7 @@ index 0000000..ee5926b
 +                }
 +                smartLayoutControls
 +                customDashboardControls
++                presetControls
 +                backgroundControls
 +                library
 +            }
@@ -239727,6 +239789,47 @@ index 0000000..ee5926b
 +                Spacer()
 +                Text(String(format: "X %.2f · Y %.2f", theme.layers[index].x, theme.layers[index].y))
 +                    .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
++            }
++        }
++    }
++
++    /// 1.36：一键配色。只换颜色，位置/尺寸/文案/图片一律不动——自定义皮肤照旧保留。
++    private var presetControls: some View {
++        panel {
++            HStack {
++                Text(CWL("一键配色"))
++                    .font(.system(size: 13, weight: .semibold))
++                    .foregroundColor(HomeTheme.primaryText)
++                Spacer()
++                Text(CWL("10 套"))
++                    .font(.system(size: 10))
++                    .foregroundColor(HomeTheme.tertiaryText)
++            }
++            Text(CWL("只换颜色：小窗描边、读数与卡片颜色、纯色底。图层怎么摆、放多大、写什么字都不动，你自己攒的皮肤照样能改能存。"))
++                .font(.system(size: 10)).foregroundColor(HomeTheme.tertiaryText)
++            ScrollView(.horizontal, showsIndicators: false) {
++                HStack(spacing: 10) {
++                    ForEach(InstrumentThemePreset.all) { preset in
++                        Button {
++                            theme = theme.applying(preset)
++                            toast = CWL("已换成{1}配色", [preset.name])
++                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { toast = nil }
++                        } label: {
++                            VStack(spacing: 5) {
++                                RoundedRectangle(cornerRadius: 7)
++                                    .fill(color(preset.borderHex))
++                                    .frame(width: 30, height: 30)
++                                    .overlay(RoundedRectangle(cornerRadius: 7)
++                                        .stroke(Color.white.opacity(0.4), lineWidth: 1))
++                                Text(preset.name)
++                                    .font(.system(size: 10))
++                                    .foregroundColor(HomeTheme.secondaryText)
++                            }
++                        }
++                        .buttonStyle(.plain)
++                    }
++                }
++                .padding(.vertical, 2)
 +            }
 +        }
 +    }
@@ -241706,7 +241809,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..5b81bc5 100644
+index 2f2605b..e60ab47 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -243022,7 +243125,7 @@ index 2f2605b..5b81bc5 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.36.0 · 上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 原生表盘禁区 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.36.0 · 上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 原生表盘禁区 + 一键配色 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -244049,7 +244152,7 @@ index 2f2605b..5b81bc5 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.36.0（上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.36.0（上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 一键配色 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
