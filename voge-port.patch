@@ -238334,7 +238334,7 @@ index 3f93be4..cab16db 100644
      private var checkingDisplaySince: TimeInterval?
      private var rendererNeedsRecovery: Bool { display.requiresFlushToResumeDecoding || display.status == .failed }
 diff --git a/App/Info.plist b/App/Info.plist
-index d71f102..9b55ecc 100644
+index d71f102..2336128 100644
 --- a/App/Info.plist
 +++ b/App/Info.plist
 @@ -15,7 +15,7 @@
@@ -238342,7 +238342,7 @@ index d71f102..9b55ecc 100644
  	<string>APPL</string>
  	<key>CFBundleShortVersionString</key>
 -	<string>1.2.2</string>
-+	<string>1.36.1</string>
++	<string>1.36.2</string>
  	<key>CFBundleURLTypes</key>
  	<array>
  		<dict>
@@ -238351,7 +238351,7 @@ index d71f102..9b55ecc 100644
  	</array>
  	<key>CFBundleVersion</key>
 -	<string>30</string>
-+	<string>50</string>
++	<string>51</string>
  	<key>LSRequiresIPhoneOS</key>
  	<true/>
 +	<key>LSSupportsOpeningDocumentsInPlace</key>
@@ -238782,10 +238782,10 @@ index 0000000..65ab674
 +}
 diff --git a/App/InstrumentTheme.swift b/App/InstrumentTheme.swift
 new file mode 100644
-index 0000000..8055d5c
+index 0000000..ab3bf27
 --- /dev/null
 +++ b/App/InstrumentTheme.swift
-@@ -0,0 +1,849 @@
+@@ -0,0 +1,971 @@
 +import CoreGraphics
 +import Foundation
 +import UIKit
@@ -239112,9 +239112,9 @@ index 0000000..8055d5c
 +
 +        out.layers = layers
 +        out.customDashboard = true
-+        if out.backgroundImageName.isEmpty, out.backgroundOpacity < 0.01 {
-+            out.backgroundOpacity = 1.0
-+        }
++        // 底图的显隐靠 backgroundImageName，纯色叠图这一层必须关掉，
++        // 否则 alpha 1 的底色会把刚铺上的底图整块盖住。
++        out.backgroundOpacity = 0
 +        out = out.applying(preset)
 +        out.updatedAt = Date()
 +        return out
@@ -239228,11 +239228,17 @@ index 0000000..8055d5c
 +        return try? JSONDecoder().decode(InstrumentTheme.self, from: data)
 +    }
 +
++    /// 底图和素材图每帧都要用（皮肤 1 Hz 出图），读盘太贵，进内存缓存。
++    private static let imageCache = NSCache<NSString, UIImage>()
++
 +    static func image(named name: String) -> UIImage? {
 +        guard !name.isEmpty else { return nil }
++        if let cached = imageCache.object(forKey: name as NSString) { return cached }
 +        let url = directory.appendingPathComponent(name)
-+        guard let data = try? Data(contentsOf: url) else { return nil }
-+        return UIImage(data: data)
++        guard let data = try? Data(contentsOf: url),
++              let image = UIImage(data: data) else { return nil }
++        imageCache.setObject(image, forKey: name as NSString)
++        return image
 +    }
 +
 +    /// 把用户选的图存成 PNG，缩到画布宽度以内，别让仪表那边吃一张 4000 px 的图。
@@ -239261,6 +239267,122 @@ index 0000000..8055d5c
 +    /// 主题背景也允许用一张图（比如整块碳纤维底、赛道贴图）。
 +    static func backgroundImage(for theme: InstrumentTheme) -> UIImage? {
 +        image(named: theme.backgroundImageName)
++    }
++
++    /// 1.36.1：10 套版式的底图。用代码按每套的配色画成 PNG，落在皮肤素材目录里，
++    /// 工程不用塞 10 张图、用户相册也不占空间；同名已经生成过就直接复用。
++    static func ensureRideBackground(preset: InstrumentThemePreset) -> String? {
++        let name = "ride-bg-\(preset.id).png"
++        let url = directory.appendingPathComponent(name)
++        if FileManager.default.fileExists(atPath: url.path) { return name }
++        ensureDirectory()
++
++        let spec = InstrumentBackdrop.spec(for: preset.id)
++        let size = CGSize(width: 1024, height: 608)
++        let format = UIGraphicsImageRendererFormat.default()
++        format.scale = 1
++        format.opaque = true
++        let image = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
++            let cg = ctx.cgContext
++            let top = InstrumentThemeRenderer.hexColor(spec.topHex).cgColor
++            let bottom = InstrumentThemeRenderer.hexColor(spec.bottomHex).cgColor
++            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
++                                         colors: [top, bottom] as CFArray,
++                                         locations: [0.0, 1.0] as [CGFloat]) {
++                let end = spec.diagonal ? CGPoint(x: size.width, y: size.height)
++                                        : CGPoint(x: 0, y: size.height)
++                cg.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 0),
++                                      end: end, options: [])
++            }
++            // 细网格：日间、冰蓝、钢铁这几套靠它撑出「屏」的质感
++            if spec.grid > 0 {
++                cg.setStrokeColor(InstrumentThemeRenderer.hexColor(spec.lineHex)
++                    .withAlphaComponent(CGFloat(spec.grid)).cgColor)
++                cg.setLineWidth(1)
++                var x: CGFloat = 0
++                while x <= size.width {
++                    cg.move(to: CGPoint(x: x, y: 0))
++                    cg.addLine(to: CGPoint(x: x, y: size.height))
++                    x += 32
++                }
++                var y: CGFloat = 0
++                while y <= size.height {
++                    cg.move(to: CGPoint(x: 0, y: y))
++                    cg.addLine(to: CGPoint(x: size.width, y: y))
++                    y += 32
++                }
++                cg.strokePath()
++            }
++            // 斜纹：碳纤、暗红金属、军绿这几套的拉丝感
++            if spec.streak > 0 {
++                cg.setStrokeColor(InstrumentThemeRenderer.hexColor(spec.lineHex)
++                    .withAlphaComponent(CGFloat(spec.streak)).cgColor)
++                cg.setLineWidth(1)
++                var offset: CGFloat = -size.height
++                while offset <= size.width {
++                    cg.move(to: CGPoint(x: offset, y: size.height))
++                    cg.addLine(to: CGPoint(x: offset + size.height, y: 0))
++                    offset += 12
++                }
++                cg.strokePath()
++            }
++        }
++        guard let data = image.pngData() else { return nil }
++        do {
++            try data.write(to: url, options: .atomic)
++            return name
++        } catch {
++            return nil
++        }
++    }
++}
++
++/// 每套版式底图的参数：渐变两端、是否斜向、网格与斜纹强度、纹理线的颜色。
++enum InstrumentBackdrop {
++    struct Spec {
++        var topHex: String
++        var bottomHex: String
++        var diagonal: Bool
++        var grid: Double
++        var streak: Double
++        var lineHex: String
++
++        init(topHex: String, bottomHex: String, diagonal: Bool,
++             grid: Double, streak: Double, lineHex: String = "#FFFFFF") {
++            self.topHex = topHex
++            self.bottomHex = bottomHex
++            self.diagonal = diagonal
++            self.grid = grid
++            self.streak = streak
++            self.lineHex = lineHex
++        }
++    }
++
++    static func spec(for id: String) -> Spec {
++        switch id {
++        case "steel-cyan":
++            return Spec(topHex: "#171D24", bottomHex: "#090C10", diagonal: false, grid: 0.05, streak: 0)
++        case "black-orange":
++            return Spec(topHex: "#101011", bottomHex: "#000000", diagonal: false, grid: 0.03, streak: 0)
++        case "neon-violet":
++            return Spec(topHex: "#2C1040", bottomHex: "#10061C", diagonal: true, grid: 0, streak: 0.09)
++        case "deep-ice":
++            return Spec(topHex: "#0F2438", bottomHex: "#061019", diagonal: false, grid: 0.05, streak: 0)
++        case "army-yellow":
++            return Spec(topHex: "#252C1E", bottomHex: "#12160F", diagonal: true, grid: 0.03, streak: 0.05)
++        case "dark-red":
++            return Spec(topHex: "#1C0D0D", bottomHex: "#080404", diagonal: true, grid: 0, streak: 0.07)
++        case "light-blue":
++            // 浅底那套的纹理线要反过来用深色，不然白线在浅灰上啥也看不见。
++            return Spec(topHex: "#F7F9FC", bottomHex: "#D5DFE8", diagonal: false, grid: 0.10, streak: 0,
++                        lineHex: "#1F2A35")
++        case "violet-green":
++            return Spec(topHex: "#1D1034", bottomHex: "#0B0617", diagonal: true, grid: 0.03, streak: 0)
++        case "carbon-gold":
++            return Spec(topHex: "#161616", bottomHex: "#040404", diagonal: true, grid: 0, streak: 0.12)
++        default:
++            return Spec(topHex: "#0B2432", bottomHex: "#03101A", diagonal: true, grid: 0.04, streak: 0)
++        }
 +    }
 +}
 +
@@ -239637,10 +239759,10 @@ index 0000000..8055d5c
 +}
 diff --git a/App/InstrumentThemeEditor.swift b/App/InstrumentThemeEditor.swift
 new file mode 100644
-index 0000000..d9fb2bb
+index 0000000..2fd9e50
 --- /dev/null
 +++ b/App/InstrumentThemeEditor.swift
-@@ -0,0 +1,863 @@
+@@ -0,0 +1,873 @@
 +import PhotosUI
 +import SwiftUI
 +import UIKit
@@ -240379,7 +240501,13 @@ index 0000000..d9fb2bb
 +    /// 1.36：套用某套仪表版式——时间天气左上、头像时长问候语右上、画面镜像在小窗正上方。
 +    /// 原生码表、油量水温、转向灯三块一律留空；套完照样能拖能改，自定义皮肤不受影响。
 +    private func applyRideLayout(preset: InstrumentThemePreset = InstrumentThemePreset.all[0]) {
-+        theme = theme.rideLayout(preset: preset)
++        var next = theme.rideLayout(preset: preset)
++        // 每套版式自带底图（按配色画的渐变＋纹理），生成过一次就直接复用。
++        if let name = InstrumentThemeStore.ensureRideBackground(preset: preset) {
++            next.backgroundImageName = name
++            next.backgroundOpacity = 0
++        }
++        theme = next
 +        selection = theme.layers.first(where: { $0.kind == .avatar })?.id ?? theme.layers.first?.id
 +        toast = CWL("已套用{1}版式", [preset.name])
 +        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { toast = nil }
@@ -240460,11 +240588,15 @@ index 0000000..d9fb2bb
 +    let preset: InstrumentThemePreset
 +
 +    var body: some View {
++        let spec = InstrumentBackdrop.spec(for: preset.id)
 +        GeometryReader { geo in
 +            let w = geo.size.width
 +            let h = geo.size.height
 +            ZStack {
-+                Color(InstrumentThemeRenderer.hexColor(preset.backgroundHex))
++                LinearGradient(
++                    colors: [Color(InstrumentThemeRenderer.hexColor(spec.topHex)),
++                             Color(InstrumentThemeRenderer.hexColor(spec.bottomHex))],
++                    startPoint: .top, endPoint: .bottom)
 +                // 画面镜像：小窗正上方横带
 +                RoundedRectangle(cornerRadius: 2)
 +                    .fill(Color(InstrumentThemeRenderer.hexColor(preset.accentHex)).opacity(0.72))
@@ -242180,7 +242312,7 @@ index 6cdd5d9..f9c05b2 100644
      var eryaControlPort: UInt16 = 11113
      var motorcycleBluetoothID: UUID?
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index 2f2605b..2e661bf 100644
+index 2f2605b..0c4416c 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -1,23 +1,34 @@
@@ -243496,7 +243628,7 @@ index 2f2605b..2e661bf 100644
          log(CWL("正在 iPhone/iPad 真机上运行"))
          #endif
 +        // v33 修订n：把版本号写进日志第一屏。以前靠文案差异反推装的是哪一版，来回耽误了好几次。
-+        log(CWL("构建标识：CarWithin 新设计 1.36.1 · 上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 原生表盘禁区 + 10 套仪表版式 + 天气头像问候语 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
++        log(CWL("构建标识：CarWithin 新设计 1.36.2 · 上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 原生表盘禁区 + 10 套仪表版式（自带底图） + 天气头像问候语 + 解码超时自愈 · 打包 {1}", [ReceiverViewController.buildStamp]))
 +        auditVehicleProtocols()
          NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
          NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -244529,7 +244661,7 @@ index 2f2605b..2e661bf 100644
 +            model.hintText = CWL("连接仪表 Wi-Fi 后启动 CarPlay")
 +        }
 +        model.resumeVisible = running && fullscreenContainer == nil
-+        model.buildLine = CWL("CarWithin 新设计 1.36.1（上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 10 套仪表版式 + 天气头像问候语 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
++        model.buildLine = CWL("CarWithin 新设计 1.36.2（上游 1.2.2 底座 · 分区智能排版 + 画面镜像 + 10 套仪表版式（自带底图） + 天气头像问候语 + 仪表皮肤）· 打包 {1}", [Self.buildStamp])
 +
 +        updateHomeVisibility()
 +    }
