@@ -236514,6 +236514,58 @@ index 8f6f38e..2849975 100644
      private func revive(reason: String) {
          guard isRunning else { return }
          restarts += 1
+diff --git a/App/CarPlayMediaSession.swift b/App/CarPlayMediaSession.swift
+index 919086c..2bccbba 100644
+--- a/App/CarPlayMediaSession.swift
++++ b/App/CarPlayMediaSession.swift
+@@ -425,6 +425,7 @@ final class CarPlayMediaSession {
+                     if request.target != "200" { self.onLog?(CWL("iPhone 拒绝了事件命令（状态 {1}，CSeq {2}）", [String(describing: request.target), String(describing: request.headers["cseq"] ?? "?")])) }
+                     continue
+                 }
++                self.noteEventCommand(request)
+                 try connection.send(cipher.encrypt(RTSPResponse().encoded(for: request)))
+             }
+         }
+@@ -438,6 +439,39 @@ final class CarPlayMediaSession {
+         if koveMapInputEpoch != nil { startMapRetryIfNeeded() }
+         armFirstVideoRecovery()
+     }
++    /// 1.36 媒体探测：iPhone 通过事件通道发给车机的命令，我们把 body 解出来记一笔。
++    /// 目的很实在——画面镜像只能采「画面上看得见的东西」，一旦 CarPlay 全屏导航，
++    /// 音乐信息就不在画面里了。要判断有没有另一条能把歌名/封面直接推给车机的通道，
++    /// 得先看清 iPhone 到底发了什么。每种 type 只打第一条 + 计数，不刷屏。
++    private var eventCommandCounts: [String: Int] = [:]
++
++    private func noteEventCommand(_ request: RTSPRequest) {
++        let contentType = request.headers["content-type"] ?? "-"
++        var label = request.target
++        var detail = ""
++        if let plist = try? PropertyListSerialization.propertyList(from: request.body, options: [], format: nil),
++           let dict = plist as? [String: Any] {
++            let type = (dict["type"] as? String) ?? (dict["event"] as? String) ?? "-"
++            label = type
++            var keys: [String] = []
++            if let params = dict["params"] as? [String: Any] { keys = params.keys.sorted() }
++            detail = keys.isEmpty ? "" : CWL("参数 {1}", [keys.joined(separator: ",")])
++        } else if !request.body.isEmpty {
++            let head = request.body.prefix(12).map { String(format: "%02X", $0) }.joined(separator: " ")
++            detail = CWL("非 plist，{1} 字节，头 {2}", [String(describing: request.body.count), head])
++        }
++        var isMedia = false
++        for keyword in ["nowPlaying", "nowplaying", "Media", "media", "artwork", "Artwork", "track", "Track", "player", "Player"] {
++            if label.contains(keyword) || detail.contains(keyword) { isMedia = true }
++        }
++        let count = (eventCommandCounts[label] ?? 0) + 1
++        eventCommandCounts[label] = count
++        if isMedia || count == 1 {
++            onLog?(CWL("媒体探测：iPhone 事件「{1}」（第 {2} 次，Content-Type {3}）{4}",
++                       [label, String(describing: count), contentType, detail]))
++        }
++    }
++
+     var hasProjectedVideoConnection: Bool { browserScreens?.showingMap == true ? mapConnection != nil : video != nil }
+     var hasEventChannel: Bool { event != nil && eventCipher != nil }
+     /// Full multitouch state: every slot is reported each time; missing slots report up.
 diff --git a/App/CarPlayPictureInPicture.swift b/App/CarPlayPictureInPicture.swift
 index 491bce4..d8bfe4e 100644
 --- a/App/CarPlayPictureInPicture.swift
